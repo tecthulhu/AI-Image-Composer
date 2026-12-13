@@ -1,12 +1,7 @@
 export const SCENE_SPEC_SCHEMA_VERSION = "0.1.0";
 
 export type JobType =
-  | "SKETCH"
-  | "OBJECT_RENDER"
-  | "FINAL_COMPOSITE"
-  | "ZONE_RENDER"
-  | "TILE_RENDER"
-  | "REFINE";
+  "SKETCH" | "OBJECT_RENDER" | "FINAL_COMPOSITE" | "ZONE_RENDER" | "TILE_RENDER" | "REFINE";
 
 export type JobStatus = "QUEUED" | "RUNNING" | "SUCCEEDED" | "FAILED" | "CANCELED";
 
