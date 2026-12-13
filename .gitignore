@@ -165,3 +165,12 @@ pnpm-lock.yaml
 
 # JetBrains IDE
 .idea/
+
+# Per-repo developer secrets (never commit)
+.ai-image-composer-developer-token
+# direnv: .envrc and anything it loads are local-only
+.envrc
+.envrc.*
+.direnv/
+# Local automation that references developer secrets
+scripts/local/
