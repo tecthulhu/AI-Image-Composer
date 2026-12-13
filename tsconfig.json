@@ -8,5 +8,5 @@
     "skipLibCheck": true,
     "types": ["node", "vitest/globals"]
   },
-  "include": ["tests/**/*.ts", "vitest.config.ts", "eslint.config.mjs"]
+  "include": ["tests/**/*.ts", "vitest.config.mts", "eslint.config.mjs"]
 }
