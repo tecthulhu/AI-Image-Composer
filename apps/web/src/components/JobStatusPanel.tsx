@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { listJobs, type JobRead } from "../api/jobs";
+import { cancelJob, listJobs, type JobRead } from "../api/jobs";
 
 interface JobStatusPanelProps {
   sceneId: string;
@@ -25,15 +25,28 @@ function sortRecentFirst(left: JobRead, right: JobRead): number {
   return rightValue - leftValue;
 }
 
-function JobItem({ job }: { job: JobRead }) {
+function JobItem({ job, onCancel }: { job: JobRead; onCancel?: (jobId: string) => void }) {
+  const retryPending = job.status === "QUEUED" && job.attempts > 0;
   return (
     <li className="job-item">
       <div className="job-main">
         <strong>{job.job_type}</strong>
         <span>{job.id}</span>
       </div>
-      <p>Status: {job.status}</p>
+      <p>
+        Status: {job.status}
+        {job.attempts > 0 ? ` (attempt ${job.attempts}/${job.max_attempts})` : null}
+      </p>
+      {retryPending ? <p>Retrying after: {formatDateTime(job.available_at)}</p> : null}
+      {job.status === "QUEUED" && job.depends_on_job_ids.length > 0 ? (
+        <p>Waits for {job.depends_on_job_ids.length} job(s) to succeed</p>
+      ) : null}
       <p>Created: {formatDateTime(job.created_at)}</p>
+      {job.status === "QUEUED" && onCancel ? (
+        <button type="button" className="mini-button" onClick={() => onCancel(job.id)}>
+          Cancel
+        </button>
+      ) : null}
       {job.error ? <p className="job-error">Error: {job.error}</p> : null}
       {job.output_artifact_ids.length > 0 ? (
         <div className="job-artifacts">
@@ -89,6 +102,19 @@ export function JobStatusPanel({
       setIsLoading(false);
     }
   }, [onJobsUpdate, sceneId]);
+
+  const handleCancel = useCallback(
+    async (jobId: string) => {
+      try {
+        await cancelJob(jobId);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Failed to cancel job";
+        setErrorMessage(message);
+      }
+      await refreshJobs();
+    },
+    [refreshJobs],
+  );
 
   useEffect(() => {
     void refreshJobs();
@@ -148,7 +174,7 @@ export function JobStatusPanel({
       ) : (
         <ul className="job-list">
           {activeJobs.map((job) => (
-            <JobItem key={job.id} job={job} />
+            <JobItem key={job.id} job={job} onCancel={(jobId) => void handleCancel(jobId)} />
           ))}
         </ul>
       )}

@@ -10,7 +10,10 @@ from urllib import error, request
 from urllib.parse import urlparse
 
 from apps.worker.fake_adapters import render_placeholder_png
+from apps.worker.job_queue import RetryableJobError
 from PIL import Image, ImageFilter, ImageOps
+
+MAX_ERROR_DETAIL_BYTES = 2048
 
 
 @dataclass(frozen=True)
@@ -124,8 +127,16 @@ class SdWebUiClient:
             with request.urlopen(req, timeout=120) as response:  # nosec B310
                 decoded = json.loads(response.read().decode("utf-8"))
         except error.HTTPError as exc:
-            detail = exc.read().decode("utf-8")
-            raise RuntimeError(f"SD WebUI request failed ({exc.code}): {detail}") from exc
+            detail = exc.read(MAX_ERROR_DETAIL_BYTES).decode("utf-8", errors="replace")
+            message = f"SD WebUI request failed ({exc.code}): {detail}"
+            if exc.code == 429 or exc.code >= 500:
+                raise RetryableJobError(message) from exc
+            raise RuntimeError(message) from exc
+        except (error.URLError, TimeoutError, ConnectionError) as exc:
+            # Server down, still loading a model, or too slow: worth another attempt.
+            raise RetryableJobError(f"SD WebUI unreachable: {exc}") from exc
+        except json.JSONDecodeError as exc:
+            raise RuntimeError(f"SD WebUI returned invalid JSON: {exc}") from exc
 
         images = decoded.get("images")
         if not isinstance(images, list) or not images:

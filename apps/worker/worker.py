@@ -1,17 +1,28 @@
 import argparse
 import logging
 import os
-import time
-from datetime import UTC, datetime
+import signal
+import threading
+from enum import StrEnum
 from io import BytesIO
 
 from apps.api.db import models as db_models
 from apps.api.db.session import get_session_local
 from apps.api.services.artifact_store import LocalArtifactStore
 from apps.worker.fake_adapters import render_placeholder_png
+from apps.worker.job_queue import (
+    LeaseKeeper,
+    QueueSettings,
+    RetryableJobError,
+    claim_next_job,
+    complete_job,
+    default_worker_id,
+    fail_job,
+    reap_expired_leases,
+)
 from apps.worker.model_adapters import resolve_adapter
 from PIL import Image, ImageFilter
-from sqlalchemy import asc, desc, select
+from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
 
@@ -30,6 +41,7 @@ def _configure_worker_logger() -> logging.Logger:
 
 
 worker_logger = _configure_worker_logger()
+WORKER_ID = default_worker_id()
 _artifact_store: LocalArtifactStore | None = None
 PALETTE_TINTS: dict[str, tuple[int, int, int]] = {
     "balanced_warm": (226, 189, 152),
@@ -61,25 +73,6 @@ def _append_job_log(job: db_models.Job, message: str) -> None:
     logs = list(job.logs_json or [])
     logs.append(message)
     job.logs_json = logs
-
-
-def _claim_next_job(db: Session) -> db_models.Job | None:
-    stmt = (
-        select(db_models.Job)
-        .where(db_models.Job.status == "QUEUED")
-        .order_by(desc(db_models.Job.priority), asc(db_models.Job.created_at))
-        .limit(1)
-    )
-    job = db.execute(stmt).scalar_one_or_none()
-    if job is None:
-        return None
-
-    job.status = "RUNNING"
-    job.started_at = datetime.now(UTC)
-    _append_job_log(job, "Job claimed by worker")
-    db.commit()
-    db.refresh(job)
-    return job
 
 
 def _to_float(value: object, default: float) -> float:
@@ -763,143 +756,224 @@ def _render_model_adapter_job(
     )
 
 
-def process_one_job() -> bool:
-    session_local = get_session_local()
-    db = session_local()
-    job: db_models.Job | None = None
-    try:
-        job = _claim_next_job(db)
-        if job is None:
-            worker_logger.info("worker_queue_empty")
-            return False
+def _execute_job(db: Session, job: db_models.Job, written_artifact_ids: list[str]) -> list[str]:
+    """Render a claimed job and stage its artifacts in ``db``. Returns output artifact ids.
 
-        _append_job_log(job, f"Processing job {job.id} ({job.job_type})")
+    Every artifact file written is recorded in ``written_artifact_ids`` as soon as it
+    exists, so the caller can delete the files if the attempt does not commit.
+    """
 
-        mask_png: bytes | None = None
-        mask_subtype: str | None = None
-        extra_artifact_ids: list[str] = []
+    def persist(**kwargs: object) -> str:
+        artifact_id = _persist_artifact(db=db, job=job, **kwargs)  # type: ignore[arg-type]
+        written_artifact_ids.append(artifact_id)
+        return artifact_id
 
-        if job.job_type == "FINAL_COMPOSITE":
-            composite_png, width, height, composed_objects = _render_final_composite(db=db, job=job)
-            subtype = "COMPOSITE"
-            metadata_json: dict[str, object] = {
-                "adapter": "simple_alpha_v1",
-                "job_id": job.id,
-                "composed_object_count": composed_objects,
-            }
-            _append_job_log(job, f"Composited {composed_objects} object artifact(s)")
-            _append_job_log(job, "Final composite rendered via simple alpha pass")
-        elif job.job_type == "ZONE_RENDER":
-            (
-                composite_png,
-                width,
-                height,
-                metadata_json,
-                zone_artifacts,
-            ) = _render_zone_composite(db=db, job=job)
-            subtype = "COMPOSITE"
-            for zone_artifact in zone_artifacts:
-                zone_artifact_id = _persist_artifact(
-                    db=db,
-                    job=job,
-                    png_bytes=zone_artifact["png_bytes"],
-                    subtype=str(zone_artifact["subtype"]),
-                    width=_to_int(zone_artifact["width"], 1),
-                    height=_to_int(zone_artifact["height"], 1),
-                    metadata_json=zone_artifact["metadata"]
-                    if isinstance(zone_artifact["metadata"], dict)
-                    else {},
-                )
-                extra_artifact_ids.append(zone_artifact_id)
-            _append_job_log(job, f"Generated {len(extra_artifact_ids)} zone artifact(s)")
-            _append_job_log(job, "Zone render pipeline stitched zones into composite")
-        elif job.job_type == "REFINE":
-            composite_png, width, height, metadata_json = _render_refinement_pass(db=db, job=job)
-            subtype = "REFINED"
-            _append_job_log(
-                job,
-                "Refinement pass applied at strength "
-                f"{metadata_json.get('refine_strength')} "
-                f"(palette={metadata_json.get('palette_preset')}, "
-                f"lighting={metadata_json.get('lighting_profile')}, "
-                f"harmonization={metadata_json.get('harmonization_strength')})",
+    _append_job_log(job, f"Processing job {job.id} ({job.job_type})")
+
+    mask_png: bytes | None = None
+    mask_subtype: str | None = None
+    extra_artifact_ids: list[str] = []
+
+    if job.job_type == "FINAL_COMPOSITE":
+        composite_png, width, height, composed_objects = _render_final_composite(db=db, job=job)
+        subtype = "COMPOSITE"
+        metadata_json: dict[str, object] = {
+            "adapter": "simple_alpha_v1",
+            "job_id": job.id,
+            "composed_object_count": composed_objects,
+        }
+        _append_job_log(job, f"Composited {composed_objects} object artifact(s)")
+        _append_job_log(job, "Final composite rendered via simple alpha pass")
+    elif job.job_type == "ZONE_RENDER":
+        (
+            composite_png,
+            width,
+            height,
+            metadata_json,
+            zone_artifacts,
+        ) = _render_zone_composite(db=db, job=job)
+        subtype = "COMPOSITE"
+        for zone_artifact in zone_artifacts:
+            zone_artifact_id = persist(
+                png_bytes=zone_artifact["png_bytes"],
+                subtype=str(zone_artifact["subtype"]),
+                width=_to_int(zone_artifact["width"], 1),
+                height=_to_int(zone_artifact["height"], 1),
+                metadata_json=zone_artifact["metadata"]
+                if isinstance(zone_artifact["metadata"], dict)
+                else {},
             )
-        else:
-            (
-                composite_png,
-                width,
-                height,
-                subtype,
-                metadata_json,
-                mask_png,
-                mask_subtype,
-            ) = _render_model_adapter_job(job)
-            _append_job_log(job, f"Rendered via adapter {metadata_json['adapter']}")
+            extra_artifact_ids.append(zone_artifact_id)
+        _append_job_log(job, f"Generated {len(extra_artifact_ids)} zone artifact(s)")
+        _append_job_log(job, "Zone render pipeline stitched zones into composite")
+    elif job.job_type == "REFINE":
+        composite_png, width, height, metadata_json = _render_refinement_pass(db=db, job=job)
+        subtype = "REFINED"
+        _append_job_log(
+            job,
+            "Refinement pass applied at strength "
+            f"{metadata_json.get('refine_strength')} "
+            f"(palette={metadata_json.get('palette_preset')}, "
+            f"lighting={metadata_json.get('lighting_profile')}, "
+            f"harmonization={metadata_json.get('harmonization_strength')})",
+        )
+    else:
+        (
+            composite_png,
+            width,
+            height,
+            subtype,
+            metadata_json,
+            mask_png,
+            mask_subtype,
+        ) = _render_model_adapter_job(job)
+        _append_job_log(job, f"Rendered via adapter {metadata_json['adapter']}")
 
-        artifact_id = _persist_artifact(
-            db=db,
-            job=job,
-            png_bytes=composite_png,
-            subtype=subtype,
+    artifact_id = persist(
+        png_bytes=composite_png,
+        subtype=subtype,
+        width=width,
+        height=height,
+        metadata_json=metadata_json,
+    )
+    output_artifact_ids = [artifact_id, *extra_artifact_ids]
+    if mask_png and mask_subtype:
+        mask_artifact_id = persist(
+            png_bytes=mask_png,
+            subtype=mask_subtype,
             width=width,
             height=height,
-            metadata_json=metadata_json,
+            metadata_json={
+                "adapter": metadata_json.get("adapter"),
+                "job_id": job.id,
+                "kind": "mask",
+            },
         )
+        output_artifact_ids.append(mask_artifact_id)
+        _append_job_log(job, f"Generated mask artifact {mask_artifact_id}")
+    _append_job_log(job, f"Generated artifact {artifact_id}")
+    return output_artifact_ids
 
-        job.status = "SUCCEEDED"
-        job.finished_at = datetime.now(UTC)
-        output_artifact_ids = [artifact_id, *extra_artifact_ids]
-        if mask_png and mask_subtype:
-            mask_artifact_id = _persist_artifact(
-                db=db,
-                job=job,
-                png_bytes=mask_png,
-                subtype=mask_subtype,
-                width=width,
-                height=height,
-                metadata_json={
-                    "adapter": metadata_json.get("adapter"),
-                    "job_id": job.id,
-                    "kind": "mask",
-                },
+
+class JobOutcome(StrEnum):
+    IDLE = "idle"  # nothing ready to claim
+    SUCCEEDED = "succeeded"
+    RETRYING = "retrying"  # attempt failed, job re-queued with backoff
+    FAILED = "failed"  # attempt failed, job is terminal
+    LEASE_LOST = "lease_lost"  # another worker/reaper took the job; our result discarded
+    ERROR = "error"  # infrastructure problem (e.g. database unavailable)
+
+
+def _safe_rollback(db: Session) -> None:
+    try:
+        db.rollback()
+    except Exception as rollback_exc:
+        worker_logger.warning("worker_rollback_failed error=%s", rollback_exc)
+
+
+def _discard_artifact_files(artifact_ids: list[str]) -> None:
+    if not artifact_ids:
+        return
+    store = get_artifact_store()
+    for artifact_id in artifact_ids:
+        try:
+            store.delete(artifact_id)
+        except Exception as exc:
+            worker_logger.warning(
+                "worker_artifact_cleanup_failed artifact_id=%s error=%s", artifact_id, exc
             )
-            output_artifact_ids.append(mask_artifact_id)
-            _append_job_log(job, f"Generated mask artifact {mask_artifact_id}")
-        job.output_artifact_ids = output_artifact_ids
-        _append_job_log(job, f"Generated artifact {artifact_id}")
-        _append_job_log(job, "Job completed successfully")
-        db.commit()
+
+
+def process_next_job(
+    *, settings: QueueSettings | None = None, worker_id: str | None = None
+) -> JobOutcome:
+    """Reap expired leases, then claim and process at most one job."""
+    settings = settings or QueueSettings.from_env()
+    worker_id = worker_id or WORKER_ID
+    session_local = get_session_local()
+    db = session_local()
+    try:
+        try:
+            reaped = reap_expired_leases(db, settings=settings)
+            if reaped:
+                worker_logger.warning("worker_reaped_expired_leases job_ids=%s", ",".join(reaped))
+            job = claim_next_job(db, worker_id=worker_id, settings=settings)
+        except Exception as exc:
+            _safe_rollback(db)
+            worker_logger.exception("worker_claim_error error=%s", exc)
+            return JobOutcome.ERROR
+
+        if job is None:
+            worker_logger.debug("worker_queue_empty")
+            return JobOutcome.IDLE
+
+        # From here the job row is only written through fenced UPDATEs (job_queue);
+        # detach it so local log/field changes are never flushed implicitly.
+        db.expunge(job)
+        written: list[str] = []
+        with LeaseKeeper(
+            session_local, job_id=job.id, worker_id=worker_id, settings=settings
+        ) as lease:
+            try:
+                output_ids = _execute_job(db, job, written)
+            except Exception as exc:
+                _safe_rollback(db)
+                _discard_artifact_files(written)
+                retryable = isinstance(exc, RetryableJobError)
+                try:
+                    status = fail_job(
+                        db,
+                        job_id=job.id,
+                        worker_id=worker_id,
+                        attempts=job.attempts,
+                        max_attempts=job.max_attempts,
+                        error=str(exc) or exc.__class__.__name__,
+                        logs=list(job.logs_json or []),
+                        retryable=retryable,
+                        settings=settings,
+                    )
+                except Exception as update_exc:
+                    _safe_rollback(db)
+                    worker_logger.warning(
+                        "worker_failed_status_update_error job_id=%s error=%s",
+                        job.id,
+                        update_exc,
+                    )
+                    return JobOutcome.ERROR
+                worker_logger.warning(
+                    "worker_job_error job_id=%s scene_id=%s attempt=%s/%s retryable=%s "
+                    "status=%s error=%s",
+                    job.id,
+                    job.scene_id,
+                    job.attempts,
+                    job.max_attempts,
+                    retryable,
+                    status,
+                    exc,
+                    exc_info=not retryable,
+                )
+                if status is None:
+                    return JobOutcome.LEASE_LOST
+                return JobOutcome.RETRYING if status == "QUEUED" else JobOutcome.FAILED
+
+            _append_job_log(job, "Job completed successfully")
+            committed = not lease.lost.is_set() and complete_job(
+                db,
+                job_id=job.id,
+                worker_id=worker_id,
+                output_artifact_ids=output_ids,
+                logs=list(job.logs_json or []),
+            )
+        if not committed:
+            _safe_rollback(db)
+            _discard_artifact_files(written)
+            worker_logger.warning(
+                "worker_lease_lost job_id=%s; result discarded (job was re-queued)", job.id
+            )
+            return JobOutcome.LEASE_LOST
 
         worker_logger.info("worker_job_processed job_id=%s scene_id=%s", job.id, job.scene_id)
-        return True
-    except Exception as exc:
-        try:
-            db.rollback()
-        except Exception as rollback_exc:
-            worker_logger.warning("worker_rollback_failed error=%s", rollback_exc)
-
-        # Try to update the currently claimed job as failed.
-        if job is not None:
-            job.status = "FAILED"
-            job.error = str(exc)
-            job.finished_at = datetime.now(UTC)
-            _append_job_log(job, f"Job failed: {exc}")
-            try:
-                db.commit()
-            except Exception as update_exc:
-                worker_logger.warning(
-                    "worker_failed_status_update_error job_id=%s error=%s",
-                    job.id,
-                    update_exc,
-                )
-
-        worker_logger.exception(
-            "worker_job_error job_id=%s scene_id=%s error=%s",
-            job.id if job is not None else "unknown",
-            job.scene_id if job is not None else "unknown",
-            exc,
-        )
-        return False
+        return JobOutcome.SUCCEEDED
     finally:
         try:
             db.close()
@@ -907,16 +981,52 @@ def process_one_job() -> bool:
             worker_logger.warning("worker_session_close_failed error=%s", close_exc)
 
 
-def run_forever(interval_seconds: int = 10, poll_jobs: bool = False) -> None:
-    while True:
+def process_one_job() -> bool:
+    """Process at most one job. True only if a job ran and succeeded."""
+    return process_next_job() is JobOutcome.SUCCEEDED
+
+
+def run_forever(
+    interval_seconds: int = 10,
+    poll_jobs: bool = False,
+    stop_event: threading.Event | None = None,
+) -> None:
+    """Poll for jobs until ``stop_event`` is set.
+
+    Ready jobs are processed back to back; the worker sleeps only when idle. A stop
+    request lets the current job finish (its lease covers it if the process is
+    killed anyway) and then exits.
+    """
+    stop = stop_event or threading.Event()
+    settings = QueueSettings.from_env()
+    worker_logger.info(
+        "worker_started worker_id=%s lease_seconds=%s", WORKER_ID, settings.lease_seconds
+    )
+    while not stop.is_set():
         run_once()
         if poll_jobs:
-            process_one_job()
-        time.sleep(interval_seconds)
+            while not stop.is_set():
+                outcome = process_next_job(settings=settings)
+                if outcome in (JobOutcome.IDLE, JobOutcome.ERROR):
+                    break
+        stop.wait(interval_seconds)
+    worker_logger.info("worker_stopped worker_id=%s", WORKER_ID)
+
+
+def _install_stop_handlers(stop: threading.Event) -> None:
+    def request_stop(signum: int, _frame: object) -> None:
+        worker_logger.info(
+            "worker_shutdown_requested signal=%s; finishing current job",
+            signal.Signals(signum).name,
+        )
+        stop.set()
+
+    signal.signal(signal.SIGTERM, request_stop)
+    signal.signal(signal.SIGINT, request_stop)
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="AI Image Composer worker scaffold")
+    parser = argparse.ArgumentParser(description="AI Image Composer worker")
     parser.add_argument("--once", action="store_true", help="Run one heartbeat and exit")
     parser.add_argument(
         "--run-job-once", action="store_true", help="Claim and process one queued job"
@@ -928,7 +1038,7 @@ def parse_args() -> argparse.Namespace:
         "--interval",
         type=int,
         default=10,
-        help="Heartbeat interval in seconds when running continuously",
+        help="Seconds to sleep when the queue is idle",
     )
     return parser.parse_args()
 
@@ -941,7 +1051,9 @@ def main() -> None:
     if args.run_job_once:
         process_one_job()
         return
-    run_forever(interval_seconds=args.interval, poll_jobs=args.poll_jobs)
+    stop = threading.Event()
+    _install_stop_handlers(stop)
+    run_forever(interval_seconds=args.interval, poll_jobs=args.poll_jobs, stop_event=stop)
 
 
 if __name__ == "__main__":

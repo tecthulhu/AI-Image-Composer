@@ -66,6 +66,13 @@ for job in bad:
 if bad or not jobs:
     sys.exit(f"{len(bad)} of {len(jobs)} jobs did not succeed")
 
+renders = [j for j in jobs if j["job_type"] == "OBJECT_RENDER"]
+composite = next(j for j in jobs if j["job_type"] == "FINAL_COMPOSITE")
+expected = f"Composited {len(renders)} object artifact(s)"
+if expected not in composite["logs"]:
+    sys.exit(f"composite ran before its renders finished; logs: {composite['logs']}")
+print(f"  composite waited for all {len(renders)} object renders")
+
 artifact_ids = [a for j in jobs for a in (j.get("output_artifact_ids") or [])]
 status, body = get(f"/artifacts/{artifact_ids[-1]}")
 if status != 200 or body[:8] != b"\x89PNG\r\n\x1a\n":

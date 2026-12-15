@@ -25,6 +25,10 @@ function createJob(overrides: Partial<JobRead>): JobRead {
     started_at: null,
     finished_at: null,
     created_at: null,
+    attempts: 1,
+    max_attempts: 3,
+    available_at: null,
+    depends_on_job_ids: [],
     ...overrides,
   };
 }

@@ -379,7 +379,15 @@ def _build_scene_spec_directed_3_layer(scene_id: str, title: str) -> dict:
     }
 
 
-def _queue_job(client: ApiClient, scene_id: str, job_type: str, input_payload: dict) -> dict:
+def _queue_job(
+    client: ApiClient,
+    scene_id: str,
+    job_type: str,
+    input_payload: dict,
+    *,
+    depends_on: list[str] | None = None,
+    priority: int = 0,
+) -> dict:
     response = client.call(
         "POST",
         "/jobs",
@@ -387,6 +395,8 @@ def _queue_job(client: ApiClient, scene_id: str, job_type: str, input_payload: d
             "scene_id": scene_id,
             "job_type": job_type,
             "input": input_payload,
+            "priority": priority,
+            "depends_on_job_ids": depends_on or [],
         },
     )
     if not isinstance(response, dict) or not isinstance(response.get("id"), str):
@@ -568,6 +578,7 @@ def _run_directed_3_layer_flow(
     client.call("PUT", f"/scenes/{scene_id}/spec", scene_spec)
 
     print("[9/11] Queueing ordered object render pipeline + composite + refine")
+    render_job_ids: list[str] = []
     for object_id in object_ids:
         input_payload = {
             "scene_spec": scene_spec,
@@ -578,10 +589,27 @@ def _run_directed_3_layer_flow(
             input_payload["wireframe_artifact_id"] = preferred
         render_job = _queue_job(client, scene_id, "OBJECT_RENDER", input_payload)
         queued_job_ids.append(render_job["id"])
+        render_job_ids.append(render_job["id"])
 
-    composite_job = _queue_job(client, scene_id, "FINAL_COMPOSITE", {"scene_spec": scene_spec})
+    # Highest priority on purpose: only the declared dependencies keep the composite
+    # (and refine) from running before every object render has succeeded.
+    composite_job = _queue_job(
+        client,
+        scene_id,
+        "FINAL_COMPOSITE",
+        {"scene_spec": scene_spec},
+        depends_on=render_job_ids,
+        priority=100,
+    )
     queued_job_ids.append(composite_job["id"])
-    refine_job = _queue_job(client, scene_id, "REFINE", {"scene_spec": scene_spec})
+    refine_job = _queue_job(
+        client,
+        scene_id,
+        "REFINE",
+        {"scene_spec": scene_spec},
+        depends_on=[composite_job["id"]],
+        priority=100,
+    )
     queued_job_ids.append(refine_job["id"])
 
     if process_jobs:

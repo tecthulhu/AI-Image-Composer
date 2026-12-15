@@ -21,6 +21,11 @@ export interface JobRead {
   started_at?: string | null;
   finished_at?: string | null;
   created_at?: string | null;
+  attempts: number;
+  max_attempts: number;
+  /** Set while a failed attempt waits to be retried. */
+  available_at?: string | null;
+  depends_on_job_ids: string[];
 }
 
 interface CreateJobRequest {
@@ -28,6 +33,8 @@ interface CreateJobRequest {
   job_type: SupportedJobType;
   priority?: number;
   input?: Record<string, unknown>;
+  /** Jobs (same scene) that must succeed before this one runs. */
+  depends_on_job_ids?: string[];
 }
 
 interface ListJobsRequest {
@@ -46,6 +53,7 @@ export async function createJob(request: CreateJobRequest): Promise<JobRead> {
       job_type: request.job_type,
       priority: request.priority ?? 0,
       input: request.input ?? {},
+      depends_on_job_ids: request.depends_on_job_ids ?? [],
     }),
   });
 
@@ -53,6 +61,16 @@ export async function createJob(request: CreateJobRequest): Promise<JobRead> {
     throw new Error(await parseErrorMessage(response, `Failed to queue ${request.job_type} job`));
   }
 
+  return (await response.json()) as JobRead;
+}
+
+export async function cancelJob(jobId: string): Promise<JobRead> {
+  const response = await fetch(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, {
+    method: "POST",
+  });
+  if (!response.ok) {
+    throw new Error(await parseErrorMessage(response, "Failed to cancel job"));
+  }
   return (await response.json()) as JobRead;
 }
 

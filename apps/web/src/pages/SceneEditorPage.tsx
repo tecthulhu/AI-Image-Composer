@@ -836,12 +836,14 @@ function SceneEditorShell({ sceneId }: { sceneId: string }) {
       wireframeArtifactId?: string;
       generationMode?: "OBJECT" | "BLOCKING";
     },
+    dependsOnJobIds?: string[],
   ) => {
     const input = buildGenerationInput(sceneSpec, inputOptions);
     return createJob({
       scene_id: sceneSpec.scene.id,
       job_type: jobType,
       input,
+      depends_on_job_ids: dependsOnJobIds,
     });
   };
 
@@ -1016,18 +1018,22 @@ function SceneEditorShell({ sceneId }: { sceneId: string }) {
     );
     try {
       await upsertSceneSpec(sceneId, sceneSpec);
+      // The composite waits for every render, and refine for the composite, so a
+      // failed or slow render can never produce a composite with missing objects.
+      const renderJobIds: string[] = [];
       for (const object of renderOrderedObjects) {
-        await queueGenerationJob("OBJECT_RENDER", {
+        const renderJob = await queueGenerationJob("OBJECT_RENDER", {
           targetObjectId: object.id,
           wireframeArtifactId:
             preferredWireframeArtifactsByObjectId[object.id] ??
             wireframeArtifactsByObjectId[object.id],
           generationMode: "OBJECT",
         });
+        renderJobIds.push(renderJob.id);
       }
-      await queueGenerationJob("FINAL_COMPOSITE");
+      const compositeJob = await queueGenerationJob("FINAL_COMPOSITE", undefined, renderJobIds);
       if (includeRefine) {
-        await queueGenerationJob("REFINE");
+        await queueGenerationJob("REFINE", undefined, [compositeJob.id]);
       }
       setJobFeedback(
         includeRefine
