@@ -1,14 +1,13 @@
 services:
   postgres:
     image: postgres:16
-    container_name: ai-image-composer-postgres
     restart: unless-stopped
     environment:
       POSTGRES_DB: ai_image_composer
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_PASSWORD: ${AIIC_POSTGRES_PASSWORD:-postgres}
     ports:
-      - "${AIIC_POSTGRES_PORT:-55432}:5432"
+      - "127.0.0.1:${AIIC_POSTGRES_PORT:-55432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -17,6 +16,19 @@ services:
       timeout: 5s
       retries: 5
 
+  migrate:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    image: ai-image-composer-api:local
+    command: ["alembic", "-c", "apps/api/alembic.ini", "upgrade", "head"]
+    restart: "no"
+    environment:
+      DATABASE_URL: postgresql+psycopg://postgres:${AIIC_POSTGRES_PASSWORD:-postgres}@postgres:5432/ai_image_composer
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   api:
     build:
       context: .
@@ -24,7 +36,7 @@ services:
     image: ai-image-composer-api:local
     restart: unless-stopped
     environment:
-      DATABASE_URL: postgresql+psycopg://postgres:postgres@postgres:5432/ai_image_composer
+      DATABASE_URL: postgresql+psycopg://postgres:${AIIC_POSTGRES_PASSWORD:-postgres}@postgres:5432/ai_image_composer
       ARTIFACTS_ROOT: /app/.artifacts
       AIIC_LOG_LEVEL: ${AIIC_LOG_LEVEL:-INFO}
       AIIC_RATE_LIMIT_ENABLED: ${AIIC_RATE_LIMIT_ENABLED:-true}
@@ -37,12 +49,12 @@ services:
       AIIC_PROVIDER_KEYSET_VERSION: ${AIIC_PROVIDER_KEYSET_VERSION:-unset}
       AIIC_ARTIFACT_IMMUTABLE_MODE: ${AIIC_ARTIFACT_IMMUTABLE_MODE:-false}
     ports:
-      - "8000:8000"
+      - "127.0.0.1:${AIIC_API_PORT:-8000}:8000"
     volumes:
       - artifacts_data:/app/.artifacts
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
 
   worker:
     build:
@@ -51,17 +63,24 @@ services:
     image: ai-image-composer-worker:local
     restart: unless-stopped
     environment:
-      DATABASE_URL: postgresql+psycopg://postgres:postgres@postgres:5432/ai_image_composer
+      DATABASE_URL: postgresql+psycopg://postgres:${AIIC_POSTGRES_PASSWORD:-postgres}@postgres:5432/ai_image_composer
       ARTIFACTS_ROOT: /app/.artifacts
       AIIC_LOG_LEVEL: ${AIIC_LOG_LEVEL:-INFO}
       AIIC_ARTIFACT_IMMUTABLE_MODE: ${AIIC_ARTIFACT_IMMUTABLE_MODE:-false}
+      # Real-model adapters stay off unless A1111_BASE_URL is set.
+      # For an SD WebUI on the host, use http://host.docker.internal:7860
+      A1111_BASE_URL: ${A1111_BASE_URL:-}
+      SKETCH_ADAPTER_MODE: ${SKETCH_ADAPTER_MODE:-auto}
+      OBJECT_RENDER_ADAPTER_MODE: ${OBJECT_RENDER_ADAPTER_MODE:-auto}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - artifacts_data:/app/.artifacts
     depends_on:
       postgres:
         condition: service_healthy
       api:
-        condition: service_started
+        condition: service_healthy
 
   web:
     build:
@@ -70,10 +89,10 @@ services:
     image: ai-image-composer-web:local
     restart: unless-stopped
     ports:
-      - "5173:80"
+      - "127.0.0.1:${AIIC_WEB_PORT:-5173}:80"
     depends_on:
       api:
-        condition: service_started
+        condition: service_healthy
 
 volumes:
   pgdata:
