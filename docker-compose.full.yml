@@ -48,6 +48,7 @@ services:
       AIIC_APP_SECRET_KEY_VERSION: ${AIIC_APP_SECRET_KEY_VERSION:-unset}
       AIIC_PROVIDER_KEYSET_VERSION: ${AIIC_PROVIDER_KEYSET_VERSION:-unset}
       AIIC_ARTIFACT_IMMUTABLE_MODE: ${AIIC_ARTIFACT_IMMUTABLE_MODE:-false}
+      AIIC_JOB_MAX_ATTEMPTS: ${AIIC_JOB_MAX_ATTEMPTS:-3}
     ports:
       - "127.0.0.1:${AIIC_API_PORT:-8000}:8000"
     volumes:
@@ -72,6 +73,13 @@ services:
       A1111_BASE_URL: ${A1111_BASE_URL:-}
       SKETCH_ADAPTER_MODE: ${SKETCH_ADAPTER_MODE:-auto}
       OBJECT_RENDER_ADAPTER_MODE: ${OBJECT_RENDER_ADAPTER_MODE:-auto}
+      # Job queue reliability (see docs/JOB_QUEUE.MD).
+      AIIC_WORKER_LEASE_SECONDS: ${AIIC_WORKER_LEASE_SECONDS:-300}
+      AIIC_JOB_RETRY_BACKOFF_SECONDS: ${AIIC_JOB_RETRY_BACKOFF_SECONDS:-5}
+      AIIC_JOB_RETRY_BACKOFF_MAX_SECONDS: ${AIIC_JOB_RETRY_BACKOFF_MAX_SECONDS:-300}
+    # SIGTERM lets the current job finish; anything still running when the grace
+    # period ends is SIGKILLed and re-queued once its lease expires.
+    stop_grace_period: 2m
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:

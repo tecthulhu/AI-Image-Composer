@@ -110,6 +110,19 @@ class LocalArtifactStore:
         payload = json.loads(meta_path.read_text(encoding="utf-8"))
         return ArtifactRecord.model_validate(payload)
 
+    def delete(self, artifact_id: str) -> None:
+        """Remove an artifact's payload and metadata (best-effort, idempotent).
+
+        Used to clean up files written by a job attempt that did not commit.
+        Read-only (immutable mode) files can still be unlinked: deletion needs
+        write permission on the directory, not the file.
+        """
+        metadata = self.get_metadata(artifact_id)
+        with self._lock:
+            if metadata is not None:
+                (self.root / metadata.filename).unlink(missing_ok=True)
+            self._meta_path(artifact_id).unlink(missing_ok=True)
+
     def _meta_path(self, artifact_id: str) -> Path:
         return self.root / f"{artifact_id}.json"
 
