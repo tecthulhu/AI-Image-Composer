@@ -1,7 +1,7 @@
-from pydantic import BaseModel
+from apps.api.models.base import ApiModel
 
 
-class ArtifactRecord(BaseModel):
+class ArtifactRecord(ApiModel):
     id: str
     scene_id: str | None = None
     type: str

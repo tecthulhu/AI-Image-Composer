@@ -1,41 +1,16 @@
-import type { JobType, SceneSpec } from "@ai-image-composer/shared";
+import type { JobCreate, JobRead, JobStatus, JobType, SceneSpec } from "@ai-image-composer/shared";
+
 import { parseErrorMessage } from "./http";
 
+export type { JobRead, JobStatus };
+
+/** Job types the editor submits (TILE_RENDER exists in the API but has no worker support). */
 export type SupportedJobType = Extract<
   JobType,
   "SKETCH" | "OBJECT_RENDER" | "FINAL_COMPOSITE" | "ZONE_RENDER" | "REFINE"
 >;
-export type JobStatus = "QUEUED" | "RUNNING" | "SUCCEEDED" | "FAILED" | "CANCELED";
 
-export interface JobRead {
-  id: string;
-  scene_id: string;
-  job_type: JobType;
-  status: JobStatus;
-  priority: number;
-  input_hash?: string | null;
-  input: Record<string, unknown>;
-  output_artifact_ids: string[];
-  logs: string[];
-  error?: string | null;
-  started_at?: string | null;
-  finished_at?: string | null;
-  created_at?: string | null;
-  attempts: number;
-  max_attempts: number;
-  /** Set while a failed attempt waits to be retried. */
-  available_at?: string | null;
-  depends_on_job_ids: string[];
-}
-
-interface CreateJobRequest {
-  scene_id: string;
-  job_type: SupportedJobType;
-  priority?: number;
-  input?: Record<string, unknown>;
-  /** Jobs (same scene) that must succeed before this one runs. */
-  depends_on_job_ids?: string[];
-}
+type CreateJobRequest = Omit<JobCreate, "job_type"> & { job_type: SupportedJobType };
 
 interface ListJobsRequest {
   sceneId?: string;

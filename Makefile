@@ -1,7 +1,7 @@
 SHELL := /usr/bin/env bash
 .DEFAULT_GOAL := help
 
-.PHONY: help install setup db-up db-down db-migrate db-downgrade full-build full-up full-down e2e stack-smoke backup-create backup-restore dev-api dev-worker worker-job-once dev-web aiic aiic-start aiic-stop aiic-restart aiic-status aiic-logs aiic-run openapi lint format format-check test secrets-check scan ci hooks-install hooks-run iur-smoke iur-happy-path iur-directed-flow iur-directed-3layer clean
+.PHONY: help install setup db-up db-down db-migrate db-downgrade full-build full-up full-down e2e stack-smoke backup-create backup-restore dev-api dev-worker worker-job-once dev-web aiic aiic-start aiic-stop aiic-restart aiic-status aiic-logs aiic-run openapi gen-api lint format format-check test secrets-check scan ci hooks-install hooks-run iur-smoke iur-happy-path iur-directed-flow iur-directed-3layer clean
 
 help: ## Show available commands
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "%-16s %s\n", $$1, $$2}'
@@ -78,6 +78,9 @@ aiic-logs: ## Show recent AIIC manager logs
 
 aiic-run: ## Run AIIC in foreground (Ctrl+C to stop)
 	./scripts/aiic-watchdog.sh run
+
+gen-api: ## Regenerate shared TS types + JSON Schema from the API models
+	./scripts/gen-api-types.sh
 
 openapi: ## Export FastAPI OpenAPI schema to apps/api/openapi.json
 	./scripts/export-openapi.sh

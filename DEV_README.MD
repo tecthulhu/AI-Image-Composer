@@ -17,6 +17,7 @@ This document defines the baseline development workflow for AI-Image-Composer be
 - Linting: `eslint`
 - Formatting: `prettier`
 - Testing: `vitest` (unit + jsdom component tests in `tests/js`), Playwright (browser end-to-end tests in `tests/e2e`)
+- API types: generated from the Pydantic models. Run `pnpm gen:api` after changing `apps/api/models`; lint fails if they're stale (see `docs/SCENE_SPEC.MD` §7)
 
 ### Python
 

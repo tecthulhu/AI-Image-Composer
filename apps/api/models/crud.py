@@ -1,13 +1,14 @@
+from apps.api.models.base import ApiModel
 from apps.api.models.scenespec import MAX_PROMPT_CHARS, SceneSpec
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 
-class ProjectCreate(BaseModel):
+class ProjectCreate(ApiModel):
     name: str = Field(min_length=1, max_length=255)
     description: str | None = Field(default=None, max_length=MAX_PROMPT_CHARS)
 
 
-class ProjectRead(BaseModel):
+class ProjectRead(ApiModel):
     id: str
     name: str
     description: str | None = None
@@ -15,7 +16,7 @@ class ProjectRead(BaseModel):
     archived_at: str | None = None
 
 
-class SceneCreate(BaseModel):
+class SceneCreate(ApiModel):
     project_id: str
     title: str = Field(min_length=1, max_length=255)
     overarching_prompt: str = Field(default="", max_length=MAX_PROMPT_CHARS)
@@ -23,7 +24,7 @@ class SceneCreate(BaseModel):
     seed_policy: str = Field(default="per_job", min_length=1, max_length=64)
 
 
-class SceneRead(BaseModel):
+class SceneRead(ApiModel):
     id: str
     project_id: str
     title: str
@@ -34,13 +35,13 @@ class SceneRead(BaseModel):
     updated_at: str | None = None
 
 
-class SceneVersionRead(BaseModel):
+class SceneVersionRead(ApiModel):
     id: str
     scene_id: str
     version_number: int
     created_at: str | None = None
 
 
-class SceneVersionCreateResponse(BaseModel):
+class SceneVersionCreateResponse(ApiModel):
     version: SceneVersionRead
     scene_spec: SceneSpec

@@ -74,7 +74,15 @@ describe("ObjectPromptEditor", () => {
 });
 
 describe("OverarchingPromptEditor", () => {
-  const scene = { id: "scene_1", title: "S", overarching_prompt: "old", negative_prompt: "" };
+  const scene = {
+    id: "scene_1",
+    title: "S",
+    overarching_prompt: "old",
+    negative_prompt: "",
+    style_preset: "default",
+    created_at: null,
+    updated_at: null,
+  };
 
   it("commits on blur and applies style changes immediately", () => {
     const onApply = vi.fn();

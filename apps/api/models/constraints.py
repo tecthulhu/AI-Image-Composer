@@ -1,7 +1,7 @@
-from pydantic import BaseModel
+from apps.api.models.base import ApiModel
 
 
-class RelationConflictRead(BaseModel):
+class RelationConflictRead(ApiModel):
     conflict_type: str
     message: str
     relation_ids: list[str]

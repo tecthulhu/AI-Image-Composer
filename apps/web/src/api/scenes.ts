@@ -1,44 +1,16 @@
-import type { SceneSpec } from "@ai-image-composer/shared";
+import type {
+  RelationConflictRead,
+  SceneCreate,
+  SceneRead,
+  SceneSpec,
+  SceneVersionCreateResponse,
+  SceneVersionRead,
+} from "@ai-image-composer/shared";
 
 import { parseErrorMessage } from "./http";
 
-export interface SceneRead {
-  id: string;
-  project_id: string;
-  title: string;
-  overarching_prompt: string;
-  style_preset: string;
-  seed_policy: string;
-  created_at?: string | null;
-  updated_at?: string | null;
-}
-
-export interface SceneVersionRead {
-  id: string;
-  scene_id: string;
-  version_number: number;
-  created_at?: string | null;
-}
-
-export interface SceneVersionCreateResponse {
-  version: SceneVersionRead;
-  scene_spec: SceneSpec;
-}
-
-export interface RelationConflictRead {
-  conflict_type: string;
-  message: string;
-  relation_ids: string[];
-  suggestions: string[];
-}
-
-export interface CreateSceneRequest {
-  project_id: string;
-  title: string;
-  overarching_prompt?: string;
-  style_preset?: string;
-  seed_policy?: string;
-}
+export type { RelationConflictRead, SceneRead, SceneVersionCreateResponse, SceneVersionRead };
+export type CreateSceneRequest = SceneCreate;
 
 export async function listScenes(projectId?: string): Promise<SceneRead[]> {
   const query = new URLSearchParams();
