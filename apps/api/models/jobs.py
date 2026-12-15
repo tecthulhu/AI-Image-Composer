@@ -20,11 +20,19 @@ class JobStatus(str, Enum):
     CANCELED = "CANCELED"
 
 
+MAX_JOB_DEPENDENCIES = 100
+
+
 class JobCreate(BaseModel):
     scene_id: str
     job_type: JobType
     priority: int = Field(default=0, ge=0, le=100)
     input: dict[str, object] = Field(default_factory=dict)
+    # The job is not run until every listed job (same scene) has SUCCEEDED; if one
+    # fails or is canceled, this job is settled the same way without running.
+    depends_on_job_ids: list[str] = Field(default_factory=list, max_length=MAX_JOB_DEPENDENCIES)
+    # Total attempts allowed for retryable failures (e.g. model server unavailable).
+    max_attempts: int | None = Field(default=None, ge=1, le=10)
 
 
 class JobRead(BaseModel):
@@ -41,3 +49,7 @@ class JobRead(BaseModel):
     started_at: str | None = None
     finished_at: str | None = None
     created_at: str | None = None
+    attempts: int = 0
+    max_attempts: int = 3
+    available_at: str | None = None
+    depends_on_job_ids: list[str] = Field(default_factory=list)

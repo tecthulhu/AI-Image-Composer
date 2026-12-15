@@ -159,3 +159,73 @@ def test_create_scene_level_sketch_job_uses_overarching_prompt(db_client: TestCl
     assert "compiled_prompt" in metadata
     assert "birthday party" in metadata["compiled_prompt"].lower()
     assert "blocking pass" in metadata["compiled_prompt"].lower()
+
+
+def _queue(client: TestClient, scene_id: str, **extra) -> dict:
+    response = client.post("/jobs", json={"scene_id": scene_id, "job_type": "SKETCH", **extra})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_job_read_exposes_queue_fields(db_client: TestClient) -> None:
+    scene_id = _create_scene(db_client)
+
+    job = _queue(db_client, scene_id, max_attempts=5)
+
+    assert job["attempts"] == 0
+    assert job["max_attempts"] == 5
+    assert job["depends_on_job_ids"] == []
+    assert job["available_at"] is None
+
+
+def test_create_job_with_dependencies(db_client: TestClient) -> None:
+    scene_id = _create_scene(db_client)
+    render = _queue(db_client, scene_id)
+
+    composite = _queue(
+        db_client,
+        scene_id,
+        job_type="FINAL_COMPOSITE",
+        depends_on_job_ids=[render["id"], render["id"]],
+    )
+
+    assert composite["depends_on_job_ids"] == [render["id"]]  # de-duplicated
+
+
+def test_create_job_rejects_unknown_or_foreign_dependencies(db_client: TestClient) -> None:
+    scene_id = _create_scene(db_client)
+    other_scene_job = _queue(db_client, _create_scene(db_client))
+
+    unknown = db_client.post(
+        "/jobs",
+        json={"scene_id": scene_id, "job_type": "SKETCH", "depends_on_job_ids": ["job_nope"]},
+    )
+    foreign = db_client.post(
+        "/jobs",
+        json={
+            "scene_id": scene_id,
+            "job_type": "SKETCH",
+            "depends_on_job_ids": [other_scene_job["id"]],
+        },
+    )
+
+    assert unknown.status_code == 422
+    assert "job_nope" in unknown.json()["detail"]
+    assert foreign.status_code == 422
+    assert "another scene" in foreign.json()["detail"]
+
+
+def test_cancel_queued_job_and_reject_second_cancel(db_client: TestClient) -> None:
+    scene_id = _create_scene(db_client)
+    job = _queue(db_client, scene_id)
+
+    canceled = db_client.post(f"/jobs/{job['id']}/cancel")
+    again = db_client.post(f"/jobs/{job['id']}/cancel")
+    missing = db_client.post("/jobs/job_missing/cancel")
+
+    assert canceled.status_code == 200
+    assert canceled.json()["status"] == "CANCELED"
+    assert canceled.json()["finished_at"] is not None
+    assert again.status_code == 409
+    assert "CANCELED" in again.json()["detail"]
+    assert missing.status_code == 404

@@ -29,7 +29,7 @@ from apps.api.services.rate_limiter import RateLimiter
 from apps.api.services.relation_conflicts import detect_relation_conflicts
 from fastapi import Body, Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
-from sqlalchemy import desc, select
+from sqlalchemy import desc, select, update
 from sqlalchemy.orm import Session
 from starlette.responses import Response
 
@@ -66,6 +66,16 @@ rate_limiter = RateLimiter.from_env()
 
 def reset_rate_limiter_state() -> None:
     rate_limiter.reset()
+
+
+def _default_job_max_attempts() -> int:
+    try:
+        return min(10, max(1, int(os.getenv("AIIC_JOB_MAX_ATTEMPTS", "3"))))
+    except ValueError:
+        return 3
+
+
+DEFAULT_JOB_MAX_ATTEMPTS = _default_job_max_attempts()
 
 
 def _generate_id(prefix: str) -> str:
@@ -125,6 +135,10 @@ def _job_read(job: db_models.Job) -> JobRead:
         started_at=_iso(job.started_at),
         finished_at=_iso(job.finished_at),
         created_at=_iso(job.created_at),
+        attempts=job.attempts or 0,
+        max_attempts=job.max_attempts or DEFAULT_JOB_MAX_ATTEMPTS,
+        available_at=_iso(job.available_at),
+        depends_on_job_ids=job.depends_on_job_ids or [],
     )
 
 
@@ -574,6 +588,27 @@ def get_relation_conflicts(
 def create_job(payload: JobCreate, db: Session = Depends(get_db_session)) -> JobRead:
     _get_scene_or_404(db, payload.scene_id)
 
+    depends_on = list(dict.fromkeys(payload.depends_on_job_ids))
+    if depends_on:
+        found = dict(
+            db.execute(
+                select(db_models.Job.id, db_models.Job.scene_id).where(
+                    db_models.Job.id.in_(depends_on)
+                )
+            ).all()
+        )
+        missing = [job_id for job_id in depends_on if job_id not in found]
+        if missing:
+            raise HTTPException(
+                status_code=422, detail=f"Unknown dependency job(s): {', '.join(missing)}"
+            )
+        foreign = [job_id for job_id in depends_on if found[job_id] != payload.scene_id]
+        if foreign:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Dependency job(s) belong to another scene: {', '.join(foreign)}",
+            )
+
     input_payload = dict(payload.input)
     scene_spec_payload = input_payload.get("scene_spec")
     if isinstance(scene_spec_payload, dict):
@@ -601,6 +636,9 @@ def create_job(payload: JobCreate, db: Session = Depends(get_db_session)) -> Job
         input_json=input_payload,
         output_artifact_ids=[],
         logs_json=[],
+        attempts=0,
+        max_attempts=payload.max_attempts or DEFAULT_JOB_MAX_ATTEMPTS,
+        depends_on_job_ids=depends_on,
     )
     db.add(job)
     db.commit()
@@ -630,6 +668,33 @@ def get_job(job_id: str, db: Session = Depends(get_db_session)) -> JobRead:
     job = db.get(db_models.Job, job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Job not found")
+    return _job_read(job)
+
+
+@app.post("/jobs/{job_id}/cancel", response_model=JobRead, tags=["jobs"])
+def cancel_job(job_id: str, db: Session = Depends(get_db_session)) -> JobRead:
+    """Cancel a job that has not started. Running and finished jobs cannot be canceled."""
+    job = db.get(db_models.Job, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    result = db.execute(
+        update(db_models.Job)
+        .where(db_models.Job.id == job_id, db_models.Job.status == "QUEUED")
+        .values(
+            status="CANCELED",
+            finished_at=datetime.now(UTC),
+            error="Canceled by request",
+            logs_json=[*(job.logs_json or []), "Job canceled by request"],
+        )
+    )
+    if result.rowcount != 1:
+        db.rollback()
+        db.refresh(job)
+        raise HTTPException(
+            status_code=409, detail=f"Only queued jobs can be canceled (job is {job.status})"
+        )
+    db.commit()
+    db.refresh(job)
     return _job_read(job)
 
 
