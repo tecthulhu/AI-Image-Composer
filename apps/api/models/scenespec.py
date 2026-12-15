@@ -1,7 +1,8 @@
 from enum import Enum
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from apps.api.models.base import ApiModel
+from pydantic import ConfigDict, Field, field_validator
 
 # Upper bounds keep a single request from exhausting worker memory (an RGBA canvas
 # of MAX_CANVAS_SIDE^2 is 64 MiB) while staying far above what the editor produces.
@@ -79,7 +80,7 @@ class ArtifactType(str, Enum):
     TILE = "TILE"
 
 
-class Scene(BaseModel):
+class Scene(ApiModel):
     id: str
     title: str = Field(max_length=MAX_NAME_CHARS)
     overarching_prompt: str = Field(max_length=MAX_PROMPT_CHARS)
@@ -96,13 +97,13 @@ class Scene(BaseModel):
     updated_at: str | None = None
 
 
-class CanvasSettings(BaseModel):
+class CanvasSettings(ApiModel):
     width: int = Field(default=1024, ge=1, le=MAX_CANVAS_SIDE)
     height: int = Field(default=1024, ge=1, le=MAX_CANVAS_SIDE)
     background_color: str = "transparent"
 
 
-class DefaultGenerationSettings(BaseModel):
+class DefaultGenerationSettings(ApiModel):
     seed_policy: str = "per_job"
     sampler: str = "default"
     steps: int = Field(default=30, ge=1, le=150)
@@ -113,21 +114,21 @@ class DefaultGenerationSettings(BaseModel):
     harmonization_strength: float = Field(default=0.6, ge=0, le=1)
 
 
-class ModelAdapterSettings(BaseModel):
+class ModelAdapterSettings(ApiModel):
     sketch_adapter: str = "fake_sketch_v1"
     object_render_adapter: str = "fake_object_v1"
     composite_adapter: str = "simple_alpha_v1"
     zone_adapter: str = "simple_zone_v1"
 
 
-class SceneSettings(BaseModel):
+class SceneSettings(ApiModel):
     units: str = "px"
     canvas: CanvasSettings = Field(default_factory=CanvasSettings)
     defaults: DefaultGenerationSettings = Field(default_factory=DefaultGenerationSettings)
     models: ModelAdapterSettings = Field(default_factory=ModelAdapterSettings)
 
 
-class Layer(BaseModel):
+class Layer(ApiModel):
     id: str
     type: LayerType
     name: str
@@ -137,7 +138,7 @@ class Layer(BaseModel):
     metadata: dict[str, object] = Field(default_factory=dict)
 
 
-class ObjectTransform(BaseModel):
+class ObjectTransform(ApiModel):
     x: float = 0
     y: float = 0
     scale_x: float = Field(default=1.0, ge=0.01, le=20)
@@ -149,13 +150,13 @@ class ObjectTransform(BaseModel):
     height: float = Field(default=84, ge=1, le=MAX_OBJECT_SIDE)
 
 
-class ArtifactRef(BaseModel):
+class ArtifactRef(ApiModel):
     artifact_id: str
     mask_artifact_id: str | None = None
     version: int = 1
 
 
-class SceneObject(BaseModel):
+class SceneObject(ApiModel):
     id: str
     layer_id: str
     name: str = Field(max_length=MAX_NAME_CHARS)
@@ -169,7 +170,7 @@ class SceneObject(BaseModel):
     metadata: dict[str, object] = Field(default_factory=dict)
 
 
-class Relation(BaseModel):
+class Relation(ApiModel):
     id: str
     subject_object_id: str
     predicate: Predicate
@@ -178,12 +179,12 @@ class Relation(BaseModel):
     notes: str | None = ""
 
 
-class ZonePoint(BaseModel):
+class ZonePoint(ApiModel):
     x: float
     y: float
 
 
-class ZoneShape(BaseModel):
+class ZoneShape(ApiModel):
     type: Literal["rect", "lasso"] = "rect"
     x: float
     y: float
@@ -192,7 +193,7 @@ class ZoneShape(BaseModel):
     points: list[ZonePoint] = Field(default_factory=list, max_length=MAX_LASSO_POINTS)
 
 
-class Zone(BaseModel):
+class Zone(ApiModel):
     id: str
     name: str
     selection_mode: Literal["AUTO", "MANUAL"] = "AUTO"
@@ -202,14 +203,14 @@ class Zone(BaseModel):
     negative_prompt: str | None = ""
 
 
-class ConstraintScope(BaseModel):
+class ConstraintScope(ApiModel):
     type: str
     relation_id: str | None = None
     object_id: str | None = None
     zone_id: str | None = None
 
 
-class Constraint(BaseModel):
+class Constraint(ApiModel):
     id: str
     scope: ConstraintScope
     rule: ConstraintRule
@@ -217,7 +218,7 @@ class Constraint(BaseModel):
     message: str
 
 
-class Artifact(BaseModel):
+class Artifact(ApiModel):
     id: str
     type: ArtifactType
     subtype: str | None = None
@@ -229,7 +230,7 @@ class Artifact(BaseModel):
     metadata: dict[str, object] = Field(default_factory=dict)
 
 
-class JobInput(BaseModel):
+class JobInput(ApiModel):
     scene_version: int | None = None
     target_object_id: str | None = None
     target_zone_id: str | None = None
@@ -237,12 +238,12 @@ class JobInput(BaseModel):
     params: dict[str, object] = Field(default_factory=dict)
 
 
-class JobOutputs(BaseModel):
+class JobOutputs(ApiModel):
     primary_artifact_id: str | None = None
     mask_artifact_id: str | None = None
 
 
-class Job(BaseModel):
+class Job(ApiModel):
     id: str
     type: JobType
     status: JobStatus
@@ -256,12 +257,12 @@ class Job(BaseModel):
     logs: list[str] = Field(default_factory=list)
 
 
-class History(BaseModel):
+class History(ApiModel):
     scene_version: int = 1
     notes: str | None = ""
 
 
-class SceneSpec(BaseModel):
+class SceneSpec(ApiModel):
     model_config = ConfigDict(extra="allow")
 
     schema_version: str = "0.1.0"

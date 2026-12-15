@@ -1,29 +1,11 @@
-from enum import Enum
-
-from pydantic import BaseModel, Field
-
-
-class JobType(str, Enum):
-    SKETCH = "SKETCH"
-    OBJECT_RENDER = "OBJECT_RENDER"
-    FINAL_COMPOSITE = "FINAL_COMPOSITE"
-    ZONE_RENDER = "ZONE_RENDER"
-    TILE_RENDER = "TILE_RENDER"
-    REFINE = "REFINE"
-
-
-class JobStatus(str, Enum):
-    QUEUED = "QUEUED"
-    RUNNING = "RUNNING"
-    SUCCEEDED = "SUCCEEDED"
-    FAILED = "FAILED"
-    CANCELED = "CANCELED"
-
+from apps.api.models.base import ApiModel
+from apps.api.models.scenespec import JobStatus, JobType
+from pydantic import Field
 
 MAX_JOB_DEPENDENCIES = 100
 
 
-class JobCreate(BaseModel):
+class JobCreate(ApiModel):
     scene_id: str
     job_type: JobType
     priority: int = Field(default=0, ge=0, le=100)
@@ -35,7 +17,7 @@ class JobCreate(BaseModel):
     max_attempts: int | None = Field(default=None, ge=1, le=10)
 
 
-class JobRead(BaseModel):
+class JobRead(ApiModel):
     id: str
     scene_id: str
     job_type: JobType
