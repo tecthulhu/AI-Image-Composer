@@ -337,6 +337,11 @@ export function addObjectCommand(
           width: Math.max(1, options?.width ?? 120),
           height: Math.max(1, options?.height ?? 84),
         },
+        // Same shape the API returns for a new object (defaults made explicit).
+        wireframe: null,
+        render: null,
+        status: "DRAFT",
+        metadata: {},
       });
       refreshAutoZoneMembership(next);
       return next;
@@ -429,13 +434,11 @@ export function duplicateObjectCommand(objectId: string): SceneCommand {
         copyIndex += 1;
       }
 
-      const nextTransform = original.transform
-        ? {
-            ...original.transform,
-            x: Number((original.transform.x + 16).toFixed(2)),
-            y: Number((original.transform.y + 16).toFixed(2)),
-          }
-        : undefined;
+      const nextTransform = {
+        ...original.transform,
+        x: Number((original.transform.x + 16).toFixed(2)),
+        y: Number((original.transform.y + 16).toFixed(2)),
+      };
 
       const duplicate = {
         ...original,
@@ -444,9 +447,7 @@ export function duplicateObjectCommand(objectId: string): SceneCommand {
         transform: nextTransform,
       };
       next.objects.push(duplicate);
-      if (duplicate.transform) {
-        normalizeLayerZIndex(next, duplicate.layer_id);
-      }
+      normalizeLayerZIndex(next, duplicate.layer_id);
       refreshAutoZoneMembership(next);
       return next;
     },
@@ -590,6 +591,7 @@ export function addZoneRectCommand(
         shape: {
           type: "rect",
           ...normalizedBounds,
+          points: [],
         },
         included_object_ids:
           options?.includedObjectIds ?? inferZoneObjectIds(next, normalizedBounds),

@@ -1,16 +1,8 @@
+import type { ProjectCreate, ProjectRead } from "@ai-image-composer/shared";
+
 import { parseErrorMessage } from "./http";
 
-export interface ProjectRead {
-  id: string;
-  name: string;
-  description?: string | null;
-  created_at?: string | null;
-}
-
-export interface ProjectCreate {
-  name: string;
-  description?: string;
-}
+export type { ProjectCreate, ProjectRead };
 
 export async function listProjects(): Promise<ProjectRead[]> {
   const response = await fetch("/api/projects");
