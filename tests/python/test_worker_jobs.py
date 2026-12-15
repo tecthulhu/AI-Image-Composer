@@ -2,12 +2,11 @@ import json
 from pathlib import Path
 
 import pytest
+from _testdb import create_test_engine, dispose_test_engine
 from apps.api.db import models as db_models
-from apps.api.db.base import Base
 from apps.api.services.artifact_store import LocalArtifactStore
 from apps.worker import worker
 from PIL import Image
-from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 
 
@@ -39,9 +38,8 @@ def _seed_scene(session) -> str:
 
 
 def _db_session_factory():
-    engine = create_engine("sqlite+pysqlite:///:memory:", connect_args={"check_same_thread": False})
+    engine = create_test_engine()
     session_local = sessionmaker(bind=engine, autocommit=False, autoflush=False)
-    Base.metadata.create_all(bind=engine)
     return engine, session_local
 
 
@@ -105,8 +103,7 @@ def test_process_one_job_generates_artifact(
     assert png_path.exists()
     assert png_path.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
 
-    Base.metadata.drop_all(bind=engine)
-    engine.dispose()
+    dispose_test_engine(engine)
 
 
 def test_process_one_job_fails_for_unsupported_adapter(monkeypatch, tmp_path: Path) -> None:
@@ -139,8 +136,7 @@ def test_process_one_job_fails_for_unsupported_adapter(monkeypatch, tmp_path: Pa
         assert updated.status == "FAILED"
         assert updated.error is not None
 
-    Base.metadata.drop_all(bind=engine)
-    engine.dispose()
+    dispose_test_engine(engine)
 
 
 def test_process_one_job_when_queue_is_empty(monkeypatch, tmp_path: Path) -> None:
@@ -152,8 +148,7 @@ def test_process_one_job_when_queue_is_empty(monkeypatch, tmp_path: Path) -> Non
     processed = worker.process_one_job()
     assert processed is False
 
-    Base.metadata.drop_all(bind=engine)
-    engine.dispose()
+    dispose_test_engine(engine)
 
 
 def test_process_one_job_survives_db_and_rollback_failures(monkeypatch) -> None:
@@ -231,8 +226,7 @@ def test_process_one_job_persists_mask_artifact_when_adapter_returns_mask(
         assert mask is not None
         assert mask.subtype == "RMASK"
 
-    Base.metadata.drop_all(bind=engine)
-    engine.dispose()
+    dispose_test_engine(engine)
 
 
 def test_process_one_job_zone_render_generates_zone_and_composite_artifacts(
@@ -366,8 +360,7 @@ def test_process_one_job_zone_render_generates_zone_and_composite_artifacts(
         assert zone_artifact is not None
         assert zone_artifact.metadata_json["selection_mode"] == "MANUAL"
 
-    Base.metadata.drop_all(bind=engine)
-    engine.dispose()
+    dispose_test_engine(engine)
 
 
 def test_process_one_job_refine_generates_refined_artifact(monkeypatch, tmp_path: Path) -> None:
@@ -456,5 +449,4 @@ def test_process_one_job_refine_generates_refined_artifact(monkeypatch, tmp_path
         assert refined_artifact.metadata_json["lighting_profile"] == "golden_hour"
         assert refined_artifact.metadata_json["harmonization_strength"] == 0.8
 
-    Base.metadata.drop_all(bind=engine)
-    engine.dispose()
+    dispose_test_engine(engine)

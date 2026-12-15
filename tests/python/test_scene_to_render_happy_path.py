@@ -1,24 +1,17 @@
 from collections.abc import Generator
 
 import apps.api.main as api_main
-from apps.api.db.base import Base
+from _testdb import create_test_engine, dispose_test_engine
 from apps.api.dependencies import get_db_session
 from apps.api.services.artifact_store import LocalArtifactStore
 from apps.worker import worker
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
-from sqlalchemy.pool import StaticPool
 
 
 def test_scene_to_render_happy_path(tmp_path, monkeypatch) -> None:
-    engine = create_engine(
-        "sqlite+pysqlite:///:memory:",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
+    engine = create_test_engine()
     session_local = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-    Base.metadata.create_all(bind=engine)
 
     artifact_store = LocalArtifactStore(tmp_path / "artifacts")
     previous_artifact_store = api_main.artifact_store
@@ -167,5 +160,4 @@ def test_scene_to_render_happy_path(tmp_path, monkeypatch) -> None:
     finally:
         api_main.app.dependency_overrides.pop(get_db_session, None)
         api_main.artifact_store = previous_artifact_store
-        Base.metadata.drop_all(bind=engine)
-        engine.dispose()
+        dispose_test_engine(engine)

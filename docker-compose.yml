@@ -6,9 +6,9 @@ services:
     environment:
       POSTGRES_DB: ai_image_composer
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_PASSWORD: ${AIIC_POSTGRES_PASSWORD:-postgres}
     ports:
-      - "${AIIC_POSTGRES_PORT:-55432}:5432"
+      - "127.0.0.1:${AIIC_POSTGRES_PORT:-55432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
