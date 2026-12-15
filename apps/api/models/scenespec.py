@@ -1,7 +1,21 @@
 from enum import Enum
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+# Upper bounds keep a single request from exhausting worker memory (an RGBA canvas
+# of MAX_CANVAS_SIDE^2 is 64 MiB) while staying far above what the editor produces.
+MAX_CANVAS_SIDE = 4096
+MAX_OBJECT_SIDE = 2 * MAX_CANVAS_SIDE
+MAX_PROMPT_CHARS = 8000
+MAX_NAME_CHARS = 255
+MAX_LAYERS = 200
+MAX_OBJECTS = 500
+MAX_RELATIONS = 2000
+MAX_ZONES = 100
+MAX_LASSO_POINTS = 1000
+MAX_SPEC_ARTIFACTS = 5000
+MAX_SPEC_JOBS = 5000
 
 
 class LayerType(str, Enum):
@@ -67,25 +81,32 @@ class ArtifactType(str, Enum):
 
 class Scene(BaseModel):
     id: str
-    title: str
-    overarching_prompt: str
-    negative_prompt: str | None = ""
-    style_preset: str | None = "default"
+    title: str = Field(max_length=MAX_NAME_CHARS)
+    overarching_prompt: str = Field(max_length=MAX_PROMPT_CHARS)
+    negative_prompt: str | None = Field(default="", max_length=MAX_PROMPT_CHARS)
+    style_preset: str = Field(default="default", max_length=64)
+
+    @field_validator("style_preset", mode="before")
+    @classmethod
+    def _default_style_preset(cls, value: object) -> object:
+        # Older clients send null; the scenes table requires a value.
+        return "default" if value is None or value == "" else value
+
     created_at: str | None = None
     updated_at: str | None = None
 
 
 class CanvasSettings(BaseModel):
-    width: int = Field(default=1024, ge=1)
-    height: int = Field(default=1024, ge=1)
+    width: int = Field(default=1024, ge=1, le=MAX_CANVAS_SIDE)
+    height: int = Field(default=1024, ge=1, le=MAX_CANVAS_SIDE)
     background_color: str = "transparent"
 
 
 class DefaultGenerationSettings(BaseModel):
     seed_policy: str = "per_job"
     sampler: str = "default"
-    steps: int = Field(default=30, ge=1)
-    cfg_scale: float = Field(default=7.0, ge=0)
+    steps: int = Field(default=30, ge=1, le=150)
+    cfg_scale: float = Field(default=7.0, ge=0, le=30)
     refine_strength: float = Field(default=0.25, ge=0, le=1)
     palette_preset: str = "balanced_warm"
     lighting_profile: str = "soft_indoor"
@@ -119,13 +140,13 @@ class Layer(BaseModel):
 class ObjectTransform(BaseModel):
     x: float = 0
     y: float = 0
-    scale_x: float = 1.0
-    scale_y: float = 1.0
+    scale_x: float = Field(default=1.0, ge=0.01, le=20)
+    scale_y: float = Field(default=1.0, ge=0.01, le=20)
     rotation_deg: float = 0.0
     z_index: int = 0
     anchor: str = "center"
-    width: float = Field(default=120, ge=1)
-    height: float = Field(default=84, ge=1)
+    width: float = Field(default=120, ge=1, le=MAX_OBJECT_SIDE)
+    height: float = Field(default=84, ge=1, le=MAX_OBJECT_SIDE)
 
 
 class ArtifactRef(BaseModel):
@@ -137,10 +158,10 @@ class ArtifactRef(BaseModel):
 class SceneObject(BaseModel):
     id: str
     layer_id: str
-    name: str
+    name: str = Field(max_length=MAX_NAME_CHARS)
     kind: str
-    prompt: str
-    negative_prompt: str | None = ""
+    prompt: str = Field(max_length=MAX_PROMPT_CHARS)
+    negative_prompt: str | None = Field(default="", max_length=MAX_PROMPT_CHARS)
     transform: ObjectTransform = Field(default_factory=ObjectTransform)
     wireframe: ArtifactRef | None = None
     render: ArtifactRef | None = None
@@ -166,9 +187,9 @@ class ZoneShape(BaseModel):
     type: Literal["rect", "lasso"] = "rect"
     x: float
     y: float
-    width: float = Field(ge=1)
-    height: float = Field(ge=1)
-    points: list[ZonePoint] = Field(default_factory=list)
+    width: float = Field(ge=1, le=MAX_OBJECT_SIDE)
+    height: float = Field(ge=1, le=MAX_OBJECT_SIDE)
+    points: list[ZonePoint] = Field(default_factory=list, max_length=MAX_LASSO_POINTS)
 
 
 class Zone(BaseModel):
@@ -245,12 +266,37 @@ class SceneSpec(BaseModel):
 
     schema_version: str = "0.1.0"
     scene: Scene
-    layers: list[Layer] = Field(default_factory=list)
-    objects: list[SceneObject] = Field(default_factory=list)
-    relations: list[Relation] = Field(default_factory=list)
-    artifacts: list[Artifact] = Field(default_factory=list)
-    jobs: list[Job] = Field(default_factory=list)
-    zones: list[Zone] = Field(default_factory=list)
+    layers: list[Layer] = Field(default_factory=list, max_length=MAX_LAYERS)
+    objects: list[SceneObject] = Field(default_factory=list, max_length=MAX_OBJECTS)
+    relations: list[Relation] = Field(default_factory=list, max_length=MAX_RELATIONS)
+    artifacts: list[Artifact] = Field(default_factory=list, max_length=MAX_SPEC_ARTIFACTS)
+    jobs: list[Job] = Field(default_factory=list, max_length=MAX_SPEC_JOBS)
+    zones: list[Zone] = Field(default_factory=list, max_length=MAX_ZONES)
     constraints: list[Constraint] = Field(default_factory=list)
     settings: SceneSettings = Field(default_factory=SceneSettings)
     history: History = Field(default_factory=History)
+
+
+def reference_errors(spec: SceneSpec) -> list[str]:
+    """Dangling cross-references in a spec (checked on writes, not on reads).
+
+    Kept out of model validation so specs saved before these checks existed still load.
+    """
+    errors: list[str] = []
+    layer_ids = {layer.id for layer in spec.layers}
+    object_ids = {obj.id for obj in spec.objects}
+    for obj in spec.objects:
+        if obj.layer_id not in layer_ids:
+            errors.append(f"object {obj.id} references unknown layer {obj.layer_id}")
+    for relation in spec.relations:
+        for role, ref in (
+            ("subject", relation.subject_object_id),
+            ("object", relation.object_object_id),
+        ):
+            if ref not in object_ids:
+                errors.append(f"relation {relation.id} {role} references unknown object {ref}")
+    for zone in spec.zones:
+        for ref in zone.included_object_ids:
+            if ref not in object_ids:
+                errors.append(f"zone {zone.id} includes unknown object {ref}")
+    return errors

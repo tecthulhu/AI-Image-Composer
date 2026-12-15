@@ -215,632 +215,341 @@ Optional (recommended):
     "notes": ""
   }
 }
-3. Field definitions
-3.1 schema_version (string)
-
-Semver-like. Increment minor for backwards-compatible changes; major for breaking.
-
-3.2 scene (object)
-
-id (string)
-
-title (string)
-
-overarching_prompt (string)
-
-negative_prompt (string, optional)
-
-style_preset (string, optional)
-
-created_at / updated_at (ISO string, optional)
-
-3.3 settings (object, optional but recommended)
-
-canvas.width, canvas.height (int)
-
-defaults for generation (steps, cfg_scale, seed_policy, etc.)
-
-models chooses adapters by name (sketch/object/composite/zone)
-
-Keep settings stable over time. If you add a new field, default it in code when missing.
-
-3.4 layers (array)
-
-Layer types (string enum):
-
-BACKGROUND
-
-OBJECT
-
-MASK (optional future)
-
-COMPOSITE
-
-ZONE (optional future if you treat zones as layers)
-
-Layer fields:
-
-id (string)
-
-type (enum)
-
-name (string)
-
-order (int) (global ordering for UI)
-
-visible (bool)
-
-locked (bool)
-
-metadata (object)
-
-3.5 objects (array)
-
-Object fields:
-
-id (string)
-
-layer_id (string) must exist in layers
-
-name (string)
-
-kind (string) (examples: character, prop, building, terrain)
-
-prompt (string)
-
-negative_prompt (string, optional)
-
-transform (object):
-
-x, y (number) canvas coordinates
-
-scale_x, scale_y (number)
-
-rotation_deg (number)
-
-z_index (int) ordering inside the layer
-
-anchor (string enum recommended: center, top_left, bottom_center, etc.)
-
-wireframe (object, optional):
-
-artifact_id (string)
-
-mask_artifact_id (string, optional)
-
-version (int)
-
-render (object, optional):
-
-artifact_id (string)
-
-mask_artifact_id (string, optional)
-
-version (int)
-
-status (enum):
-
-DRAFT
-
-WIREFRAME_ONLY
-
-RENDERED
-
-LOCKED
-
-metadata (object) freeform tags, hints, etc.
-
-Notes:
-
-Wireframe and render are references to artifacts. The editor should be able to display either (or both).
-
-Keep transform always present (even if default).
-
-3.6 relations (array)
-
-Relation fields:
-
-id
-
-subject_object_id
-
-predicate (enum)
-
-object_object_id
-
-strength (0..1)
-
-notes (string)
-
-Suggested predicate enum (start small, extend later):
-
-FACES
-
-LOOKING_AT
-
-LEFT_OF
-
-RIGHT_OF
-
-ABOVE
-
-BELOW
-
-IN_FRONT_OF
-
-BEHIND
-
-NEAR
-
-HOLDING
-
-SITTING_ON
-
-ATTACHED_TO
-
-3.7 zones (array, optional)
-
-Used in Phase 3 zone-based generation. Zone fields:
-
-id, name
-
-shape:
-
-{ "type": "rect", "x":..., "y":..., "width":..., "height":... }
-
-future: { "type": "polygon", "points": [[x,y], ...] }
-
-included_object_ids (array)
-
-guidance_prompt (string, optional)
-
-negative_prompt (string, optional)
-
-3.8 constraints (array, optional)
-
-Constraints are separate from relations so you can represent “rules” that may not be directly a relation.
-Fields:
-
-id
-
-scope:
-
-{ "type": "SCENE" }
-
-{ "type": "OBJECT", "object_id": "..." }
-
-{ "type": "RELATION", "relation_id": "..." }
-
-{ "type": "ZONE", "zone_id": "..." }
-
-rule (enum):
-
-HARD (must be satisfied; block generation or require user resolution)
-
-SOFT (warn + downgrade strength)
-
-weight (0..1)
-
-message (string)
-
-3.9 artifacts (array)
-
-Artifacts represent stored files (images, masks, tiles, etc.)
-Fields:
-
-id
-
-type (enum): IMAGE | MASK | THUMBNAIL | DEPTH | NORMAL | TILE
-
-subtype (string, optional): e.g. WIRE, RENDER, COMPOSITE, ZONE
-
-uri (string): artifact://... (your own scheme) or a URL
-
-width, height (int)
-
-format (string): png/webp/jpg
-
-created_at (ISO string)
-
-metadata (object): seeds, model, params, etc.
-
-3.10 jobs (array)
-
-Jobs are recorded to support UI progress and reproducibility.
-
-Fields:
-
-id
-
-type (enum): SKETCH | OBJECT_RENDER | FINAL_COMPOSITE | ZONE_RENDER | TILE_RENDER | REFINE
-
-status (enum): QUEUED | RUNNING | SUCCEEDED | FAILED | CANCELED
-
-created_at, started_at, finished_at (ISO string)
-
-input_hash (string) for caching
-
-input (object) job payload (adapter, params, targets)
-
-outputs (object) artifact references
-
-error (string|null)
-
-logs (array of strings)
-
-4. Prompt compilation contract (MVP)
-
-The backend should produce “compiled prompts” for each job type from:
-
-Scene: overarching_prompt, negative_prompt, style_preset
-
-Object: prompt, negative_prompt
-
-Relations: convert relevant relations into short text hints (based on strength)
-
-Zone: include zone guidance prompts if present
-
-Minimum contract:
-
-For SKETCH: compiled prompt should be short and object-focused.
-
-For OBJECT_RENDER: compiled prompt includes overarching + object + relation hints.
-
-For FINAL_COMPOSITE: compiled prompt includes overarching + global style.
-
-Keep the compiled prompt output in job input.metadata or artifact metadata for reproducibility.
-
-5. ID and versioning rules
-
-IDs are strings. Prefer stable prefixes:
-
-scene_*, layer_*, obj_*, rel_*, zone_*, job_*, art_*
-
-Scene versioning:
-
-Store a snapshot of SceneSpec per save point (Phase 0/MVP).
-
-Add diffs later if needed.
-
-When an object is regenerated:
-
-Increment wireframe.version or render.version
-
-Create new artifact IDs (do not overwrite files)
-
-6. Minimal validation rules (MVP)
-
-layer_id on objects must exist
-
-subject_object_id and object_object_id must exist
-
-z_index is integer; layer order is integer
-
-artifact IDs referenced by objects/jobs should exist in artifacts (or be null if pending)
-
-7. Recommended next step for implementation
-
-Generate these code artifacts from this doc:
-
-packages/shared/scenespec.ts (TS types + runtime validators)
-
-apps/api/models/scenespec.py (Pydantic models)
-
-A single “upsert SceneSpec” API route and a “get SceneSpec” route
-
-Basic serializer/deserializer with schema_version migration hooks
-3. Field definitions
-3.1 schema_version (string)
-
-Semver-like. Increment minor for backwards-compatible changes; major for breaking.
-
-3.2 scene (object)
-
-id (string)
-
-title (string)
-
-overarching_prompt (string)
-
-negative_prompt (string, optional)
-
-style_preset (string, optional)
-
-created_at / updated_at (ISO string, optional)
-
-3.3 settings (object, optional but recommended)
-
-canvas.width, canvas.height (int)
-
-defaults for generation (steps, cfg_scale, seed_policy, etc.)
-
-models chooses adapters by name (sketch/object/composite/zone)
-
-Keep settings stable over time. If you add a new field, default it in code when missing.
-
-3.4 layers (array)
-
-Layer types (string enum):
-
-BACKGROUND
-
-OBJECT
-
-MASK (optional future)
-
-COMPOSITE
-
-ZONE (optional future if you treat zones as layers)
-
-Layer fields:
-
-id (string)
-
-type (enum)
-
-name (string)
-
-order (int) (global ordering for UI)
-
-visible (bool)
-
-locked (bool)
-
-metadata (object)
-
-3.5 objects (array)
-
-Object fields:
-
-id (string)
-
-layer_id (string) must exist in layers
-
-name (string)
-
-kind (string) (examples: character, prop, building, terrain)
-
-prompt (string)
-
-negative_prompt (string, optional)
-
-transform (object):
-
-x, y (number) canvas coordinates
-
-scale_x, scale_y (number)
-
-rotation_deg (number)
-
-z_index (int) ordering inside the layer
-
-anchor (string enum recommended: center, top_left, bottom_center, etc.)
-
-wireframe (object, optional):
-
-artifact_id (string)
-
-mask_artifact_id (string, optional)
-
-version (int)
-
-render (object, optional):
-
-artifact_id (string)
-
-mask_artifact_id (string, optional)
-
-version (int)
-
-status (enum):
-
-DRAFT
-
-WIREFRAME_ONLY
-
-RENDERED
-
-LOCKED
-
-metadata (object) freeform tags, hints, etc.
-
-Notes:
-
-Wireframe and render are references to artifacts. The editor should be able to display either (or both).
-
-Keep transform always present (even if default).
-
-3.6 relations (array)
-
-Relation fields:
-
-id
-
-subject_object_id
-
-predicate (enum)
-
-object_object_id
-
-strength (0..1)
-
-notes (string)
-
-Suggested predicate enum (start small, extend later):
-
-FACES
-
-LOOKING_AT
-
-LEFT_OF
-
-RIGHT_OF
-
-ABOVE
-
-BELOW
-
-IN_FRONT_OF
-
-BEHIND
-
-NEAR
-
-HOLDING
-
-SITTING_ON
-
-ATTACHED_TO
-
-3.7 zones (array, optional)
-
-Used in Phase 3 zone-based generation. Zone fields:
-
-id, name
-
-shape:
-
-{ "type": "rect", "x":..., "y":..., "width":..., "height":... }
-
-future: { "type": "polygon", "points": [[x,y], ...] }
-
-included_object_ids (array)
-
-guidance_prompt (string, optional)
-
-negative_prompt (string, optional)
-
-3.8 constraints (array, optional)
-
-Constraints are separate from relations so you can represent “rules” that may not be directly a relation.
-Fields:
-
-id
-
-scope:
-
-{ "type": "SCENE" }
-
-{ "type": "OBJECT", "object_id": "..." }
-
-{ "type": "RELATION", "relation_id": "..." }
-
-{ "type": "ZONE", "zone_id": "..." }
-
-rule (enum):
-
-HARD (must be satisfied; block generation or require user resolution)
-
-SOFT (warn + downgrade strength)
-
-weight (0..1)
-
-message (string)
-
-3.9 artifacts (array)
-
-Artifacts represent stored files (images, masks, tiles, etc.)
-Fields:
-
-id
-
-type (enum): IMAGE | MASK | THUMBNAIL | DEPTH | NORMAL | TILE
-
-subtype (string, optional): e.g. WIRE, RENDER, COMPOSITE, ZONE
-
-uri (string): artifact://... (your own scheme) or a URL
-
-width, height (int)
-
-format (string): png/webp/jpg
-
-created_at (ISO string)
-
-metadata (object): seeds, model, params, etc.
-
-3.10 jobs (array)
-
-Jobs are recorded to support UI progress and reproducibility.
-
-Fields:
-
-id
-
-type (enum): SKETCH | OBJECT_RENDER | FINAL_COMPOSITE | ZONE_RENDER | TILE_RENDER | REFINE
-
-status (enum): QUEUED | RUNNING | SUCCEEDED | FAILED | CANCELED
-
-created_at, started_at, finished_at (ISO string)
-
-input_hash (string) for caching
-
-input (object) job payload (adapter, params, targets)
-
-outputs (object) artifact references
-
-error (string|null)
-
-logs (array of strings)
-
-4. Prompt compilation contract (MVP)
-
-The backend should produce “compiled prompts” for each job type from:
-
-Scene: overarching_prompt, negative_prompt, style_preset
-
-Object: prompt, negative_prompt
-
-Relations: convert relevant relations into short text hints (based on strength)
-
-Zone: include zone guidance prompts if present
-
-Minimum contract:
-
-For SKETCH: compiled prompt should be short and object-focused.
-
-For OBJECT_RENDER: compiled prompt includes overarching + object + relation hints.
-
-For FINAL_COMPOSITE: compiled prompt includes overarching + global style.
-
-Keep the compiled prompt output in job input.metadata or artifact metadata for reproducibility.
-
-5. ID and versioning rules
-
-IDs are strings. Prefer stable prefixes:
-
-scene_*, layer_*, obj_*, rel_*, zone_*, job_*, art_*
-
-Scene versioning:
-
-Store a snapshot of SceneSpec per save point (Phase 0/MVP).
-
-Add diffs later if needed.
-
-When an object is regenerated:
-
-Increment wireframe.version or render.version
-
-Create new artifact IDs (do not overwrite files)
-
-6. Minimal validation rules (MVP)
-
-layer_id on objects must exist
-
-subject_object_id and object_object_id must exist
-
-z_index is integer; layer order is integer
-
-artifact IDs referenced by objects/jobs should exist in artifacts (or be null if pending)
-
-7. Recommended next step for implementation
-
-Generate these code artifacts from this doc:
-
-packages/shared/scenespec.ts (TS types + runtime validators)
-
-apps/api/models/scenespec.py (Pydantic models)
-
-A single “upsert SceneSpec” API route and a “get SceneSpec” route
-
-Basic serializer/deserializer with schema_version migration hooks
 ```
+
+3. Field definitions
+   3.1 schema_version (string)
+
+Semver-like. Increment minor for backwards-compatible changes; major for breaking.
+
+3.2 scene (object)
+
+id (string)
+
+title (string)
+
+overarching_prompt (string)
+
+negative_prompt (string, optional)
+
+style_preset (string, optional)
+
+created_at / updated_at (ISO string, optional)
+
+3.3 settings (object, optional but recommended)
+
+canvas.width, canvas.height (int)
+
+defaults for generation (steps, cfg_scale, seed_policy, etc.)
+
+models chooses adapters by name (sketch/object/composite/zone)
+
+Keep settings stable over time. If you add a new field, default it in code when missing.
+
+3.4 layers (array)
+
+Layer types (string enum):
+
+BACKGROUND
+
+OBJECT
+
+MASK (optional future)
+
+COMPOSITE
+
+ZONE (optional future if you treat zones as layers)
+
+Layer fields:
+
+id (string)
+
+type (enum)
+
+name (string)
+
+order (int) (global ordering for UI)
+
+visible (bool)
+
+locked (bool)
+
+metadata (object)
+
+3.5 objects (array)
+
+Object fields:
+
+id (string)
+
+layer_id (string) must exist in layers
+
+name (string)
+
+kind (string) (examples: character, prop, building, terrain)
+
+prompt (string)
+
+negative_prompt (string, optional)
+
+transform (object):
+
+x, y (number) canvas coordinates
+
+scale_x, scale_y (number)
+
+rotation_deg (number)
+
+z_index (int) ordering inside the layer
+
+anchor (string enum recommended: center, top_left, bottom_center, etc.)
+
+wireframe (object, optional):
+
+artifact_id (string)
+
+mask_artifact_id (string, optional)
+
+version (int)
+
+render (object, optional):
+
+artifact_id (string)
+
+mask_artifact_id (string, optional)
+
+version (int)
+
+status (enum):
+
+DRAFT
+
+WIREFRAME_ONLY
+
+RENDERED
+
+LOCKED
+
+metadata (object) freeform tags, hints, etc.
+
+Notes:
+
+Wireframe and render are references to artifacts. The editor should be able to display either (or both).
+
+Keep transform always present (even if default).
+
+3.6 relations (array)
+
+Relation fields:
+
+id
+
+subject_object_id
+
+predicate (enum)
+
+object_object_id
+
+strength (0..1)
+
+notes (string)
+
+Suggested predicate enum (start small, extend later):
+
+FACES
+
+LOOKING_AT
+
+LEFT_OF
+
+RIGHT_OF
+
+ABOVE
+
+BELOW
+
+IN_FRONT_OF
+
+BEHIND
+
+NEAR
+
+HOLDING
+
+SITTING_ON
+
+ATTACHED_TO
+
+3.7 zones (array, optional)
+
+Used in Phase 3 zone-based generation. Zone fields:
+
+id, name
+
+shape:
+
+{ "type": "rect", "x":..., "y":..., "width":..., "height":... }
+
+future: { "type": "polygon", "points": [[x,y], ...] }
+
+included_object_ids (array)
+
+guidance_prompt (string, optional)
+
+negative_prompt (string, optional)
+
+3.8 constraints (array, optional)
+
+Constraints are separate from relations so you can represent “rules” that may not be directly a relation.
+Fields:
+
+id
+
+scope:
+
+{ "type": "SCENE" }
+
+{ "type": "OBJECT", "object_id": "..." }
+
+{ "type": "RELATION", "relation_id": "..." }
+
+{ "type": "ZONE", "zone_id": "..." }
+
+rule (enum):
+
+HARD (must be satisfied; block generation or require user resolution)
+
+SOFT (warn + downgrade strength)
+
+weight (0..1)
+
+message (string)
+
+3.9 artifacts (array)
+
+Artifacts represent stored files (images, masks, tiles, etc.)
+Fields:
+
+id
+
+type (enum): IMAGE | MASK | THUMBNAIL | DEPTH | NORMAL | TILE
+
+subtype (string, optional): e.g. WIRE, RENDER, COMPOSITE, ZONE
+
+uri (string): artifact://... (your own scheme) or a URL
+
+width, height (int)
+
+format (string): png/webp/jpg
+
+created_at (ISO string)
+
+metadata (object): seeds, model, params, etc.
+
+3.10 jobs (array)
+
+Jobs are recorded to support UI progress and reproducibility.
+
+Fields:
+
+id
+
+type (enum): SKETCH | OBJECT_RENDER | FINAL_COMPOSITE | ZONE_RENDER | TILE_RENDER | REFINE
+
+status (enum): QUEUED | RUNNING | SUCCEEDED | FAILED | CANCELED
+
+created_at, started_at, finished_at (ISO string)
+
+input_hash (string) for caching
+
+input (object) job payload (adapter, params, targets)
+
+outputs (object) artifact references
+
+error (string|null)
+
+logs (array of strings)
+
+4. Prompt compilation contract (MVP)
+
+The backend should produce “compiled prompts” for each job type from:
+
+Scene: overarching_prompt, negative_prompt, style_preset
+
+Object: prompt, negative_prompt
+
+Relations: convert relevant relations into short text hints (based on strength)
+
+Zone: include zone guidance prompts if present
+
+Minimum contract:
+
+For SKETCH: compiled prompt should be short and object-focused.
+
+For OBJECT_RENDER: compiled prompt includes overarching + object + relation hints.
+
+For FINAL_COMPOSITE: compiled prompt includes overarching + global style.
+
+Keep the compiled prompt output in job input.metadata or artifact metadata for reproducibility.
+
+5. ID and versioning rules
+
+IDs are strings. Prefer stable prefixes:
+
+scene__, layer__, obj__, rel__, zone__, job__, art_*
+
+Scene versioning:
+
+Store a snapshot of SceneSpec per save point (Phase 0/MVP).
+
+Add diffs later if needed.
+
+When an object is regenerated:
+
+Increment wireframe.version or render.version
+
+Create new artifact IDs (do not overwrite files)
+
+6. Minimal validation rules (MVP)
+
+layer_id on objects must exist
+
+subject_object_id and object_object_id must exist
+
+z_index is integer; layer order is integer
+
+artifact IDs referenced by objects/jobs should exist in artifacts (or be null if pending)
+
+7. Recommended next step for implementation
+
+Generate these code artifacts from this doc:
+
+packages/shared/scenespec.ts (TS types + runtime validators)
+
+apps/api/models/scenespec.py (Pydantic models)
+
+A single “upsert SceneSpec” API route and a “get SceneSpec” route
+
+Basic serializer/deserializer with schema_version migration hooks
+
+8. Persistence, versions and limits (API)
+
+- The working spec is a draft. `PUT /scenes/{id}/spec` (autosave) replaces the draft and syncs the scene row (title, prompt, style). It does not create a version.
+
+- Versions are explicit save points. `POST /scenes/{id}/versions` snapshots the given spec, or the current draft if there is no body, as the next version number. That snapshot also becomes the draft. Numbers come from an atomic per-scene counter, so concurrent saves never collide.
+
+- `GET /scenes/{id}/spec` returns the draft. Scenes saved before drafts existed fall back to their latest version.
+
+- Creating a scene stores version 1 and the draft in the same transaction.
+
+- On every write (spec PUT, version POST, and `input.scene_spec` on `POST /jobs`), the rules in section 6 are enforced for layer and object references. Violations return `422`. Stored specs that predate these checks still load.
+
+- Size limits (`apps/api/models/scenespec.py`):
+  - canvas sides: at most 4096 px
+  - object and zone sides: at most 8192 px
+  - scale: 0.01 to 20
+  - prompts: at most 8000 characters
+  - names: at most 255 characters
+  - `style_preset`: at most 64 characters (`null` means "default")
+  - layers: at most 200; objects: at most 500; relations: at most 2000; zones: at most 100; lasso points: at most 1000
+  - steps: at most 150; cfg_scale: at most 30

@@ -69,6 +69,7 @@ def test_create_job_includes_compiled_prompt_metadata(db_client: TestClient) -> 
             "negative_prompt": "blurry",
             "style_preset": "cinematic",
         },
+        "layers": [{"id": "layer_objects", "type": "OBJECT", "name": "Objects", "order": 1}],
         "objects": [
             {
                 "id": "obj_person",
@@ -137,6 +138,7 @@ def test_create_scene_level_sketch_job_uses_overarching_prompt(db_client: TestCl
             "negative_prompt": "washed out",
             "style_preset": "cinematic",
         },
+        "layers": [{"id": "layer_objects", "type": "OBJECT", "name": "Objects", "order": 1}],
         "objects": [],
         "relations": [],
     }

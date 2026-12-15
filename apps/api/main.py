@@ -1,7 +1,9 @@
+import copy
 import hashlib
 import json
 import logging
 import os
+import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -21,7 +23,7 @@ from apps.api.models.crud import (
     SceneVersionRead,
 )
 from apps.api.models.jobs import JobCreate, JobRead
-from apps.api.models.scenespec import SceneSpec
+from apps.api.models.scenespec import ArtifactType, SceneSpec, reference_errors
 from apps.api.security.secrets import assert_runtime_secrets
 from apps.api.services.artifact_store import ArtifactIntegrityError, LocalArtifactStore
 from apps.api.services.prompt_compiler import compile_prompt_for_job
@@ -29,6 +31,7 @@ from apps.api.services.rate_limiter import RateLimiter
 from apps.api.services.relation_conflicts import detect_relation_conflicts
 from fastapi import Body, Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
+from pydantic import ValidationError
 from sqlalchemy import desc, select, update
 from sqlalchemy.orm import Session
 from starlette.responses import Response
@@ -78,6 +81,25 @@ def _default_job_max_attempts() -> int:
 DEFAULT_JOB_MAX_ATTEMPTS = _default_job_max_attempts()
 
 
+def _max_upload_bytes() -> int:
+    try:
+        return max(1, int(os.getenv("AIIC_MAX_UPLOAD_BYTES", str(25 * 1024 * 1024))))
+    except ValueError:
+        return 25 * 1024 * 1024
+
+
+MAX_UPLOAD_BYTES = _max_upload_bytes()
+_CONTENT_TYPE_RE = re.compile(r"^[a-z0-9][a-z0-9.+-]{0,62}/[a-z0-9][a-z0-9.+-]{0,62}$")
+
+
+def _safe_content_type(content_type: str | None) -> str | None:
+    """Keep a client-supplied content type only if it is a plain, well-formed MIME type."""
+    if not content_type:
+        return None
+    value = content_type.split(";", 1)[0].strip().lower()
+    return value if _CONTENT_TYPE_RE.match(value) else None
+
+
 def _generate_id(prefix: str) -> str:
     return f"{prefix}_{uuid4().hex[:12]}"
 
@@ -85,6 +107,9 @@ def _generate_id(prefix: str) -> str:
 def _iso(value: datetime | None) -> str | None:
     if value is None:
         return None
+    if value.tzinfo is None:
+        # SQLite drops tzinfo; every stored timestamp is UTC (never local time).
+        value = value.replace(tzinfo=UTC)
     return value.astimezone(UTC).isoformat()
 
 
@@ -159,26 +184,69 @@ def _get_latest_scene_version(db: Session, scene_id: str) -> db_models.SceneVers
     return db.execute(stmt).scalar_one_or_none()
 
 
-def _next_version_number(db: Session, scene_id: str) -> int:
-    latest = _get_latest_scene_version(db, scene_id)
-    if latest is None:
-        return 1
-    return latest.version_number + 1
+def _store_scene_version(
+    db: Session, scene_id: str, payload: dict
+) -> tuple[db_models.SceneVersion, dict]:
+    """Snapshot ``payload`` as the scene's next version. Returns (version, snapshot).
 
+    The number comes from an atomic increment of scenes.latest_version_number (a row
+    lock on Postgres), so concurrent saves never pick the same number. ``payload`` is
+    deep-copied: callers' dicts (and previously stored JSON) are never mutated.
+    """
+    version_number = db.execute(
+        update(db_models.Scene)
+        .where(db_models.Scene.id == scene_id)
+        .values(latest_version_number=db_models.Scene.latest_version_number + 1)
+        .returning(db_models.Scene.latest_version_number)
+    ).scalar_one()
 
-def _store_scene_version(db: Session, scene_id: str, payload: dict) -> db_models.SceneVersion:
-    version_number = _next_version_number(db, scene_id)
-    payload.setdefault("history", {})
-    payload["history"]["scene_version"] = version_number
+    snapshot = copy.deepcopy(payload)
+    history = snapshot.get("history")
+    if not isinstance(history, dict):
+        history = {}
+        snapshot["history"] = history
+    history["scene_version"] = version_number
 
     scene_version = db_models.SceneVersion(
         id=_generate_id("sv"),
         scene_id=scene_id,
         version_number=version_number,
-        scene_spec_json=payload,
+        scene_spec_json=snapshot,
     )
     db.add(scene_version)
-    return scene_version
+    return scene_version, snapshot
+
+
+def _current_scene_spec(db: Session, scene: db_models.Scene) -> dict | None:
+    """The working spec: the autosaved draft, else the latest saved version."""
+    if scene.draft_spec_json is not None:
+        return scene.draft_spec_json
+    latest = _get_latest_scene_version(db, scene.id)
+    return None if latest is None else latest.scene_spec_json
+
+
+def _validated_spec_payload(scene_spec: SceneSpec, scene_id: str) -> dict:
+    """Write-time checks shared by every endpoint that stores a spec."""
+    if scene_spec.scene.id != scene_id:
+        raise HTTPException(
+            status_code=400,
+            detail="scene_id in path must match scene.id in payload",
+        )
+    errors = reference_errors(scene_spec)
+    if errors:
+        raise HTTPException(status_code=422, detail="; ".join(errors[:20]))
+    payload = scene_spec.model_dump(mode="json")
+    payload["scene"]["updated_at"] = datetime.now(UTC).isoformat()
+    return payload
+
+
+def _apply_draft(scene: db_models.Scene, payload: dict) -> None:
+    """Make ``payload`` the scene's working spec and sync the denormalized columns."""
+    scene.draft_spec_json = payload
+    scene.title = payload["scene"]["title"]
+    scene.overarching_prompt = payload["scene"].get("overarching_prompt") or ""
+    scene.style_preset = payload["scene"].get("style_preset") or "default"
+    scene.updated_at = datetime.now(UTC)
 
 
 def _initial_scene_spec(scene: db_models.Scene) -> dict:
@@ -380,12 +448,13 @@ def create_scene(payload: SceneCreate, db: Session = Depends(get_db_session)) ->
         seed_policy=payload.seed_policy,
     )
     db.add(scene)
+    db.flush()
+
+    # Scene, version 1 and the draft commit together: no scene without a spec.
+    _, snapshot = _store_scene_version(db=db, scene_id=scene.id, payload=_initial_scene_spec(scene))
+    scene.draft_spec_json = snapshot
     db.commit()
     db.refresh(scene)
-
-    initial_spec = _initial_scene_spec(scene)
-    _store_scene_version(db=db, scene_id=scene.id, payload=initial_spec)
-    db.commit()
 
     return _scene_read(scene)
 
@@ -444,21 +513,10 @@ def upsert_scene_spec(
     scene_spec: SceneSpec,
     db: Session = Depends(get_db_session),
 ) -> SceneSpec:
-    if scene_spec.scene.id != scene_id:
-        raise HTTPException(
-            status_code=400,
-            detail="scene_id in path must match scene.id in payload",
-        )
-
+    """Autosave the working draft. Does not create a version (see POST /versions)."""
     scene = _get_scene_or_404(db, scene_id)
-
-    payload = scene_spec.model_dump(mode="json")
-    payload["scene"]["updated_at"] = datetime.now(UTC).isoformat()
-
-    scene.overarching_prompt = payload["scene"].get("overarching_prompt", "")
-    scene.style_preset = payload["scene"].get("style_preset", "default")
-
-    _store_scene_version(db=db, scene_id=scene_id, payload=payload)
+    payload = _validated_spec_payload(scene_spec, scene_id)
+    _apply_draft(scene, payload)
     db.commit()
 
     return SceneSpec.model_validate(payload)
@@ -466,13 +524,13 @@ def upsert_scene_spec(
 
 @app.get("/scenes/{scene_id}/spec", response_model=SceneSpec, tags=["scenes"])
 def get_scene_spec(scene_id: str, db: Session = Depends(get_db_session)) -> SceneSpec:
-    _get_scene_or_404(db, scene_id)
+    scene = _get_scene_or_404(db, scene_id)
 
-    scene_version = _get_latest_scene_version(db, scene_id)
-    if scene_version is None:
+    current = _current_scene_spec(db, scene)
+    if current is None:
         raise HTTPException(status_code=404, detail="SceneSpec not found")
 
-    return SceneSpec.model_validate(scene_version.scene_spec_json)
+    return SceneSpec.model_validate(current)
 
 
 @app.post("/scenes/{scene_id}/versions", response_model=SceneVersionCreateResponse, tags=["scenes"])
@@ -481,30 +539,25 @@ def create_scene_version(
     scene_spec: SceneSpec | None = Body(default=None),
     db: Session = Depends(get_db_session),
 ) -> SceneVersionCreateResponse:
-    _get_scene_or_404(db, scene_id)
-
-    if scene_spec is not None and scene_spec.scene.id != scene_id:
-        raise HTTPException(
-            status_code=400,
-            detail="scene_id in path must match scene.id in payload",
-        )
+    """Save a version: of the given spec, or (no body) of the current working spec."""
+    scene = _get_scene_or_404(db, scene_id)
 
     if scene_spec is None:
-        latest = _get_latest_scene_version(db, scene_id)
-        if latest is None:
+        payload = _current_scene_spec(db, scene)
+        if payload is None:
             raise HTTPException(status_code=404, detail="No SceneSpec exists to version")
-        payload = latest.scene_spec_json
     else:
-        payload = scene_spec.model_dump(mode="json")
-        payload["scene"]["updated_at"] = datetime.now(UTC).isoformat()
+        payload = _validated_spec_payload(scene_spec, scene_id)
 
-    version = _store_scene_version(db=db, scene_id=scene_id, payload=payload)
+    version, snapshot = _store_scene_version(db=db, scene_id=scene_id, payload=payload)
+    # The working draft becomes the snapshot (same content, history at the new version).
+    _apply_draft(scene, copy.deepcopy(snapshot))
     db.commit()
     db.refresh(version)
 
     return SceneVersionCreateResponse(
         version=_scene_version_read(version),
-        scene_spec=SceneSpec.model_validate(payload),
+        scene_spec=SceneSpec.model_validate(snapshot),
     )
 
 
@@ -556,7 +609,7 @@ def get_relation_conflicts(
     scene_spec: SceneSpec | None = Body(default=None),
     db: Session = Depends(get_db_session),
 ) -> list[RelationConflictRead]:
-    _get_scene_or_404(db, scene_id)
+    scene = _get_scene_or_404(db, scene_id)
 
     if scene_spec is not None and scene_spec.scene.id != scene_id:
         raise HTTPException(
@@ -565,10 +618,9 @@ def get_relation_conflicts(
         )
 
     if scene_spec is None:
-        latest = _get_latest_scene_version(db, scene_id)
-        if latest is None:
+        payload = _current_scene_spec(db, scene)
+        if payload is None:
             raise HTTPException(status_code=404, detail="No SceneSpec exists to validate")
-        payload = latest.scene_spec_json
     else:
         payload = scene_spec.model_dump(mode="json")
 
@@ -586,7 +638,10 @@ def get_relation_conflicts(
 
 @app.post("/jobs", response_model=JobRead, tags=["jobs"])
 def create_job(payload: JobCreate, db: Session = Depends(get_db_session)) -> JobRead:
-    _get_scene_or_404(db, payload.scene_id)
+    scene = _get_scene_or_404(db, payload.scene_id)
+    project = db.get(db_models.Project, scene.project_id)
+    if project is not None and project.archived_at is not None:
+        raise HTTPException(status_code=409, detail="Project is archived")
 
     depends_on = list(dict.fromkeys(payload.depends_on_job_ids))
     if depends_on:
@@ -611,6 +666,18 @@ def create_job(payload: JobCreate, db: Session = Depends(get_db_session)) -> Job
 
     input_payload = dict(payload.input)
     scene_spec_payload = input_payload.get("scene_spec")
+    if scene_spec_payload is not None:
+        # The worker renders from this snapshot: validate it like any stored spec
+        # (bounds keep a job from exhausting worker memory) and store it normalized.
+        try:
+            job_spec = SceneSpec.model_validate(scene_spec_payload)
+        except ValidationError as exc:
+            raise HTTPException(
+                status_code=422,
+                detail=f"input.scene_spec is invalid: {exc.errors(include_url=False)[:5]}",
+            ) from exc
+        scene_spec_payload = _validated_spec_payload(job_spec, payload.scene_id)
+        input_payload["scene_spec"] = scene_spec_payload
     if isinstance(scene_spec_payload, dict):
         target_object_id = input_payload.get("target_object_id")
         compiled = compile_prompt_for_job(
@@ -702,19 +769,34 @@ def cancel_job(job_id: str, db: Session = Depends(get_db_session)) -> JobRead:
 async def upload_artifact(
     file: UploadFile = File(...),
     scene_id: str | None = Form(default=None),
-    artifact_type: str = Form(default="IMAGE"),
-    subtype: str | None = Form(default=None),
+    artifact_type: ArtifactType = Form(default=ArtifactType.IMAGE),
+    subtype: str | None = Form(default=None, max_length=64),
+    db: Session = Depends(get_db_session),
 ) -> ArtifactRecord:
-    payload = await file.read()
+    if scene_id is not None:
+        _get_scene_or_404(db, scene_id)
+
+    # Read in chunks so an oversized upload is rejected without buffering all of it.
+    chunks: list[bytes] = []
+    received = 0
+    while chunk := await file.read(1024 * 1024):
+        received += len(chunk)
+        if received > MAX_UPLOAD_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Upload exceeds the {MAX_UPLOAD_BYTES // (1024 * 1024)} MiB limit",
+            )
+        chunks.append(chunk)
+    payload = b"".join(chunks)
     if not payload:
         raise HTTPException(status_code=400, detail="Uploaded file is empty")
 
     return artifact_store.create(
         data=payload,
         filename=file.filename,
-        content_type=file.content_type,
+        content_type=_safe_content_type(file.content_type),
         scene_id=scene_id,
-        artifact_type=artifact_type,
+        artifact_type=artifact_type.value,
         subtype=subtype,
     )
 
@@ -732,12 +814,16 @@ def get_artifact_file(artifact_id: str) -> FileResponse:
     try:
         stored_artifact = artifact_store.get(artifact_id)
     except ArtifactIntegrityError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        api_logger.error("artifact_integrity_error artifact_id=%s error=%s", artifact_id, exc)
+        raise HTTPException(
+            status_code=409, detail="Artifact failed integrity verification"
+        ) from exc
     if stored_artifact is None:
         raise HTTPException(status_code=404, detail="Artifact not found")
 
     return FileResponse(
         path=stored_artifact.file_path,
-        media_type=stored_artifact.metadata.content_type,
+        media_type=stored_artifact.metadata.content_type or "application/octet-stream",
         filename=stored_artifact.metadata.filename,
+        headers={"X-Content-Type-Options": "nosniff"},
     )

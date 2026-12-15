@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -146,7 +147,8 @@ class LocalArtifactStore:
     def _infer_extension(filename: str | None, content_type: str | None) -> str:
         if filename:
             suffix = Path(filename).suffix.lower()
-            if suffix:
+            # Client-supplied: accept only short alphanumeric extensions.
+            if re.fullmatch(r"\.[a-z0-9]{1,10}", suffix):
                 return suffix
 
         if content_type == "image/png":

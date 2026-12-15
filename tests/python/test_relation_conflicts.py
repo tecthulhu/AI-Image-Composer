@@ -18,7 +18,7 @@ def _base_scene_spec(scene_id: str) -> dict[str, object]:
             "title": "Relations Scene",
             "overarching_prompt": "Scene for relation validation",
         },
-        "layers": [],
+        "layers": [{"id": "layer_obj", "type": "OBJECT", "name": "Objects", "order": 1}],
         "objects": [
             {
                 "id": "obj_a",
