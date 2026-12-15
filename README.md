@@ -187,9 +187,9 @@ Optional global refinement pass
 Local Development
 Prerequisites
 
-Node 20+
+Node 24 (22.12+ minimum)
 
-Python 3.11+
+Python 3.14 (3.11+ minimum)
 
 Docker (for Postgres)
 

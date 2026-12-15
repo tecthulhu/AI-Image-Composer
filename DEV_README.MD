@@ -38,8 +38,8 @@ This document defines the baseline development workflow for AI-Image-Composer be
 
 Prerequisites:
 
-- Node.js 20+
-- Python 3.11+
+- Node.js 24 (`.nvmrc`; 22.12+ minimum)
+- Python 3.14 (`.python-version`; 3.11+ minimum)
 - `pnpm` (bootstrapped via `corepack` or `npm` if missing)
 - `uv` (bootstrapped via `brew`, `pipx`, or `curl` installer if missing)
 
@@ -264,7 +264,7 @@ make hooks-run
 ## Dev Container
 
 - Baseline container config is in [devcontainer.json](/Users/kylescott/git/AI-Image-Composer/.devcontainer/devcontainer.json).
-- The container installs Node 20 + Python 3.12 and runs `make setup` after creation.
+- The container installs Node 24 + Python 3.14 and runs `make setup` after creation.
 
 ## Foundational Development Practices
 
