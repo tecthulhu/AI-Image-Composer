@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createEmptySceneSpec } from "../../packages/shared/src/scenespec";
-import { buildGenerationInput, createJob, listJobs } from "../../apps/web/src/api/jobs";
+import { buildGenerationInput, cancelJob, createJob, listJobs } from "../../apps/web/src/api/jobs";
 
 describe("jobs api client", () => {
   afterEach(() => {
@@ -50,6 +50,44 @@ describe("jobs api client", () => {
       priority: 0,
       input: { source: "test" },
     });
+  });
+
+  it("sends job dependencies and defaults them to an empty list", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => new Response(JSON.stringify({ id: "job_x" })));
+
+    await createJob({
+      scene_id: "scene_1",
+      job_type: "FINAL_COMPOSITE",
+      depends_on_job_ids: ["job_a", "job_b"],
+    });
+    await createJob({ scene_id: "scene_1", job_type: "SKETCH" });
+
+    const bodies = fetchMock.mock.calls.map(([, init]) =>
+      JSON.parse(String((init as RequestInit).body)),
+    );
+    expect(bodies[0].depends_on_job_ids).toEqual(["job_a", "job_b"]);
+    expect(bodies[1].depends_on_job_ids).toEqual([]);
+  });
+
+  it("cancels a job and surfaces a conflict when it already started", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: "job_1", status: "CANCELED" })))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ detail: "Only queued jobs can be canceled (job is RUNNING)" }),
+          { status: 409 },
+        ),
+      );
+
+    const canceled = await cancelJob("job_1");
+    expect(canceled.status).toBe("CANCELED");
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/jobs/job_1/cancel");
+    expect((fetchMock.mock.calls[0]?.[1] as RequestInit).method).toBe("POST");
+
+    await expect(cancelJob("job_2")).rejects.toThrow("job is RUNNING");
   });
 
   it("surfaces API error details on failed job creation", async () => {
