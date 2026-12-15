@@ -5,7 +5,7 @@
   "description": "Tooling and foundation for the AI Image Composer monorepo",
   "packageManager": "pnpm@10.7.0",
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.12.0"
   },
   "scripts": {
     "setup": "./scripts/setup.sh",
@@ -31,6 +31,7 @@
     "hooks:install": "./scripts/hooks-install.sh",
     "hooks:run": "./scripts/hooks-run.sh",
     "lint:js": "eslint . --max-warnings=0",
+    "typecheck:js": "tsc --noEmit -p . && tsc --noEmit -p apps/web",
     "format:js": "prettier . --write",
     "format:js:check": "prettier . --check",
     "test:js": "vitest run --passWithNoTests"

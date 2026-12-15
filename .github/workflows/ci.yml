@@ -19,7 +19,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 24
 
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
@@ -29,8 +29,8 @@ jobs:
       - name: Setup uv + Python
         uses: astral-sh/setup-uv@v7
         with:
-          version: "0.7.8"
-          python-version: "3.12"
+          version: "0.11.3"
+          python-version: "3.14"
           enable-cache: true
 
       - name: Install dependencies
@@ -47,3 +47,63 @@ jobs:
 
       - name: Security scan
         run: make scan
+
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: ai_image_composer
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d ai_image_composer"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/ai_image_composer
+      PYTHONPATH: ${{ github.workspace }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup uv + Python
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.11.3"
+          python-version: "3.14"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked --group dev
+
+      - name: Migrations apply, match ORM, and round-trip
+        run: |
+          uv run alembic -c apps/api/alembic.ini upgrade head
+          uv run alembic -c apps/api/alembic.ini check
+          uv run alembic -c apps/api/alembic.ini downgrade base
+          uv run alembic -c apps/api/alembic.ini upgrade head
+
+      - name: Python tests against Postgres
+        env:
+          AIIC_TEST_DATABASE_URL: ${{ env.DATABASE_URL }}
+        run: uv run pytest
+
+  stack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Full container stack end-to-end smoke
+        run: ./scripts/stack-smoke.sh
