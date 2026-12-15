@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import type { SceneSpec } from "@ai-image-composer/shared";
 
@@ -27,12 +27,26 @@ export function OverarchingPromptEditor({ scene, onApply }: OverarchingPromptEdi
   const [overarchingPrompt, setOverarchingPrompt] = useState(scene.overarching_prompt);
   const [negativePrompt, setNegativePrompt] = useState(scene.negative_prompt ?? "");
   const [stylePreset, setStylePreset] = useState(scene.style_preset ?? "default");
+  const [dirty, setDirty] = useState(false);
+  const latest = useRef({ overarchingPrompt, negativePrompt, stylePreset, dirty });
+  latest.current = { overarchingPrompt, negativePrompt, stylePreset, dirty };
 
   useEffect(() => {
     setOverarchingPrompt(scene.overarching_prompt);
     setNegativePrompt(scene.negative_prompt ?? "");
     setStylePreset(scene.style_preset ?? "default");
+    setDirty(false);
   }, [scene.overarching_prompt, scene.negative_prompt, scene.style_preset]);
+
+  // Committed on blur and on "Apply", so generation never runs with unapplied text.
+  const commit = (overrides: Partial<OverarchingPromptEditorValues> = {}) => {
+    const { dirty: isDirty, ...values } = latest.current;
+    if (!isDirty && Object.keys(overrides).length === 0) {
+      return;
+    }
+    setDirty(false);
+    onApply({ ...values, ...overrides });
+  };
 
   return (
     <section className="prompt-editor">
@@ -45,7 +59,11 @@ export function OverarchingPromptEditor({ scene, onApply }: OverarchingPromptEdi
         id="scene-overarching-prompt"
         className="prompt-input"
         value={overarchingPrompt}
-        onChange={(event) => setOverarchingPrompt(event.target.value)}
+        onChange={(event) => {
+          setOverarchingPrompt(event.target.value);
+          setDirty(true);
+        }}
+        onBlur={() => commit()}
         placeholder="Describe the scene..."
       />
 
@@ -56,7 +74,11 @@ export function OverarchingPromptEditor({ scene, onApply }: OverarchingPromptEdi
         id="scene-negative-prompt"
         className="prompt-input"
         value={negativePrompt}
-        onChange={(event) => setNegativePrompt(event.target.value)}
+        onChange={(event) => {
+          setNegativePrompt(event.target.value);
+          setDirty(true);
+        }}
+        onBlur={() => commit()}
         placeholder="What should be avoided in the generation?"
       />
 
@@ -67,7 +89,10 @@ export function OverarchingPromptEditor({ scene, onApply }: OverarchingPromptEdi
         id="scene-style-preset"
         className="prompt-select"
         value={stylePreset}
-        onChange={(event) => setStylePreset(event.target.value)}
+        onChange={(event) => {
+          setStylePreset(event.target.value);
+          commit({ stylePreset: event.target.value });
+        }}
       >
         {STYLE_PRESETS.map((preset) => (
           <option key={preset} value={preset}>
@@ -76,13 +101,14 @@ export function OverarchingPromptEditor({ scene, onApply }: OverarchingPromptEdi
         ))}
       </select>
 
-      <button
-        type="button"
-        className="button-link"
-        onClick={() => onApply({ overarchingPrompt, negativePrompt, stylePreset })}
-      >
+      <button type="button" className="button-link" onClick={() => commit()} disabled={!dirty}>
         Apply Scene Prompt
       </button>
+      {dirty ? (
+        <p className="field-hint" aria-live="polite">
+          Unapplied changes are applied when you leave the field.
+        </p>
+      ) : null}
     </section>
   );
 }

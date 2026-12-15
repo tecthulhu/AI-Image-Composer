@@ -739,6 +739,12 @@ p {
   color: #9e2f2f;
 }
 
+.field-hint {
+  margin: 0.35rem 0 0;
+  font-size: 0.8rem;
+  color: var(--ink-soft);
+}
+
 .job-artifacts {
   display: flex;
   flex-wrap: wrap;

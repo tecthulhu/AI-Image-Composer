@@ -83,13 +83,13 @@ export function ZoneEditor({
     [activeZoneId, sceneSpec.zones],
   );
 
+  // Every scene edit deep-clones the spec, so `activeZone` is a new object after any
+  // change anywhere. Reset the draft only when this zone's id or values change, so
+  // unapplied edits survive unrelated edits (dragging an object, toggling a layer...).
+  const activeZoneKey = activeZone ? JSON.stringify(toZoneDraft(activeZone)) : null;
   useEffect(() => {
-    if (!activeZone) {
-      setZoneDraft(null);
-      return;
-    }
-    setZoneDraft(toZoneDraft(activeZone));
-  }, [activeZone]);
+    setZoneDraft(activeZoneKey ? (JSON.parse(activeZoneKey) as ZoneDraft) : null);
+  }, [activeZone?.id, activeZoneKey]);
 
   const objectNameById = useMemo(
     () => new Map(sceneSpec.objects.map((object) => [object.id, object.name])),

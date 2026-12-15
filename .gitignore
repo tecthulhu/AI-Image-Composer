@@ -172,3 +172,8 @@ venv/
 .direnv/
 # Local automation that references developer secrets
 scripts/local/
+
+# Playwright output
+test-results/
+playwright-report/
+blob-report/

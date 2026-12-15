@@ -10,6 +10,7 @@ import {
   getSceneVersion,
   listSceneVersions,
   upsertSceneSpec,
+  upsertSceneSpecOnUnload,
   type RelationConflictRead,
   type SceneVersionRead,
 } from "../api/scenes";
@@ -59,6 +60,7 @@ import {
   setOverarchingPromptCommand,
   setStylePresetCommand,
 } from "../state/commands";
+import { createSaveQueue } from "../state/saveQueue";
 import { SceneStoreProvider, useSceneStore } from "../state/sceneStore";
 
 const OBJECT_PRESETS = [
@@ -140,6 +142,24 @@ function SceneEditorShell({ sceneId }: { sceneId: string }) {
   const [objectNameDraft, setObjectNameDraft] = useState("");
 
   const autosaveSkipRef = useRef(true);
+  // One serialized save queue per scene (see state/saveQueue.ts).
+  const saveQueue = useMemo(
+    () =>
+      createSaveQueue<SceneSpec>({
+        save: (spec) => upsertSceneSpec(sceneId, spec),
+        saveOnUnload: (spec) => upsertSceneSpecOnUnload(sceneId, spec),
+        onStatus: (status) => {
+          if (status.kind === "saving") {
+            setPersistMessage("Auto-saving scene spec...");
+          } else if (status.kind === "saved") {
+            setPersistMessage(`Auto-saved at ${status.at.toLocaleTimeString()}.`);
+          } else if (status.kind === "error") {
+            setPersistMessage(`Auto-save failed: ${status.message}`);
+          }
+        },
+      }),
+    [sceneId],
+  );
   const latestSceneSpecRef = useRef<SceneSpec | null>(null);
 
   const { sceneSpec, commandLog, canUndo, canRedo, executeCommand, undo, redo, loadSceneSpec } =
@@ -475,21 +495,34 @@ function SceneEditorShell({ sceneId }: { sceneId: string }) {
       return;
     }
 
-    const timer = window.setTimeout(async () => {
-      try {
-        setPersistMessage("Auto-saving scene spec...");
-        await upsertSceneSpec(sceneId, sceneSpec);
-        setPersistMessage(`Auto-saved at ${new Date().toLocaleTimeString()}.`);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : "Failed to auto-save";
-        setPersistMessage(`Auto-save failed: ${message}`);
-      }
-    }, 900);
+    saveQueue.schedule(sceneSpec);
+  }, [saveQueue, sceneSpec, isHydratedFromApi, isLoadingScene]);
 
-    return () => {
-      window.clearTimeout(timer);
+  // Leaving the editor (route change/unmount): save what's pending. Closing the tab or
+  // reloading: hand the pending spec to a keepalive request, or ask the browser to
+  // confirm leaving if it cannot be sent.
+  useEffect(() => {
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (!saveQueue.flushOnUnload()) {
+        event.preventDefault();
+      }
     };
-  }, [sceneId, sceneSpec, isHydratedFromApi, isLoadingScene, commandLog.length]);
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => {
+      window.removeEventListener("beforeunload", onBeforeUnload);
+      void saveQueue.flush().catch(() => undefined);
+      saveQueue.dispose();
+    };
+  }, [saveQueue]);
+
+  /** Persist `spec` now, after any save already in flight; resolves once it is stored. */
+  const persistNow = useCallback(
+    async (spec: SceneSpec) => {
+      saveQueue.schedule(spec);
+      await saveQueue.flush();
+    },
+    [saveQueue],
+  );
 
   useEffect(() => {
     if (!isHydratedFromApi || isLoadingScene) {
@@ -537,20 +570,21 @@ function SceneEditorShell({ sceneId }: { sceneId: string }) {
   const saveScene = useCallback(async () => {
     setIsPersistingScene(true);
     try {
-      await upsertSceneSpec(sceneId, sceneSpec);
+      await persistNow(sceneSpec);
       setPersistMessage(`Scene saved at ${new Date().toLocaleTimeString()}.`);
-      await refreshSceneVersions();
     } catch (error) {
       const message = error instanceof Error ? error.message : "Failed to save scene";
       setPersistMessage(`Save failed: ${message}`);
     } finally {
       setIsPersistingScene(false);
     }
-  }, [refreshSceneVersions, sceneId, sceneSpec]);
+  }, [persistNow, sceneSpec]);
 
   const saveVersion = useCallback(async () => {
     setIsSavingVersion(true);
     try {
+      // Drain pending autosaves first so none lands after (and over) the snapshot.
+      await saveQueue.flush().catch(() => undefined);
       const result = await createSceneVersion(sceneId, sceneSpec);
       setSceneVersionMessage(`Saved version ${result.version.version_number}.`);
       await refreshSceneVersions();
@@ -560,7 +594,7 @@ function SceneEditorShell({ sceneId }: { sceneId: string }) {
     } finally {
       setIsSavingVersion(false);
     }
-  }, [refreshSceneVersions, sceneId, sceneSpec]);
+  }, [refreshSceneVersions, saveQueue, sceneId, sceneSpec]);
 
   const restoreVersion = useCallback(
     async (versionNumber: number) => {
@@ -590,14 +624,16 @@ function SceneEditorShell({ sceneId }: { sceneId: string }) {
   };
 
   const applyObjectPrompt = (values: ObjectPromptEditorValues) => {
-    if (!selectedObject) {
+    // Apply to the object the draft was written for, which may no longer be selected.
+    const target = sceneSpec.objects.find((object) => object.id === values.objectId);
+    if (!target) {
       return;
     }
-    if (values.prompt !== selectedObject.prompt) {
-      executeCommand(setObjectPromptCommand(selectedObject.id, values.prompt));
+    if (values.prompt !== target.prompt) {
+      executeCommand(setObjectPromptCommand(target.id, values.prompt));
     }
-    if (values.negativePrompt !== (selectedObject.negative_prompt ?? "")) {
-      executeCommand(setObjectNegativePromptCommand(selectedObject.id, values.negativePrompt));
+    if (values.negativePrompt !== (target.negative_prompt ?? "")) {
+      executeCommand(setObjectNegativePromptCommand(target.id, values.negativePrompt));
     }
   };
 
@@ -758,6 +794,10 @@ function SceneEditorShell({ sceneId }: { sceneId: string }) {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      // Edits made while the scene is loading (or failed to load) would never be saved.
+      if (controlsDisabled) {
+        return;
+      }
       const target = event.target;
       if (
         target instanceof HTMLElement &&
@@ -826,7 +866,7 @@ function SceneEditorShell({ sceneId }: { sceneId: string }) {
     return () => {
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [executeCommand, redo, selectedObject, undo]);
+  }, [controlsDisabled, executeCommand, redo, selectedObject, undo]);
 
   const queueGenerationJob = async (
     jobType: SupportedJobType,
@@ -873,7 +913,7 @@ function SceneEditorShell({ sceneId }: { sceneId: string }) {
     setJobFeedback(`Submitting ${jobType} job...`);
 
     try {
-      await upsertSceneSpec(sceneId, sceneSpec);
+      await persistNow(sceneSpec);
       const inputOptions: {
         targetObjectId?: string;
         sourceArtifactId?: string;
@@ -925,7 +965,7 @@ function SceneEditorShell({ sceneId }: { sceneId: string }) {
     setActiveSubmission("SKETCH");
     setJobFeedback(`Generating ${count} wireframe passes for ${selectedObject.name}...`);
     try {
-      await upsertSceneSpec(sceneId, sceneSpec);
+      await persistNow(sceneSpec);
       const queued: string[] = [];
       for (let index = 0; index < count; index += 1) {
         const job = await queueGenerationJob("SKETCH", {
@@ -952,7 +992,7 @@ function SceneEditorShell({ sceneId }: { sceneId: string }) {
     setActiveSubmission("SKETCH");
     setJobFeedback(`Generating ${count} wireframe variants for ${selectedObject.name}...`);
     try {
-      await upsertSceneSpec(sceneId, sceneSpec);
+      await persistNow(sceneSpec);
       for (let index = 0; index < count; index += 1) {
         await queueGenerationJob("SKETCH", {
           targetObjectId: selectedObject.id,
@@ -1017,7 +1057,7 @@ function SceneEditorShell({ sceneId }: { sceneId: string }) {
         : "Queueing bottom-to-top object renders, then composite...",
     );
     try {
-      await upsertSceneSpec(sceneId, sceneSpec);
+      await persistNow(sceneSpec);
       // The composite waits for every render, and refine for the composite, so a
       // failed or slow render can never produce a composite with missing objects.
       const renderJobIds: string[] = [];
@@ -1068,7 +1108,7 @@ function SceneEditorShell({ sceneId }: { sceneId: string }) {
     setActiveSubmission("OBJECT_RENDER");
     setJobFeedback(`Retrying ${failedObjects.length} failed object render(s)...`);
     try {
-      await upsertSceneSpec(sceneId, sceneSpec);
+      await persistNow(sceneSpec);
       for (const object of failedObjects) {
         await queueGenerationJob("OBJECT_RENDER", {
           targetObjectId: object.id,

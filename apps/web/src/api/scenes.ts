@@ -89,6 +89,31 @@ export async function upsertSceneSpec(sceneId: string, sceneSpec: SceneSpec): Pr
   return (await response.json()) as SceneSpec;
 }
 
+/** Browsers reject keepalive request bodies over 64 KiB (shared across pending requests). */
+const KEEPALIVE_BODY_LIMIT = 60 * 1024;
+
+/**
+ * Best-effort autosave while the page is unloading. Returns false when the spec is too
+ * large for a keepalive request, so the caller can ask the browser to confirm leaving.
+ */
+export function upsertSceneSpecOnUnload(sceneId: string, sceneSpec: SceneSpec): boolean {
+  const body = JSON.stringify(sceneSpec);
+  if (new Blob([body]).size > KEEPALIVE_BODY_LIMIT) {
+    return false;
+  }
+  try {
+    void fetch(`/api/scenes/${sceneId}/spec`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body,
+      keepalive: true,
+    }).catch(() => undefined);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function listSceneVersions(sceneId: string): Promise<SceneVersionRead[]> {
   const response = await fetch(`/api/scenes/${sceneId}/versions`);
   if (!response.ok) {
