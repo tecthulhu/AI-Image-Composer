@@ -1,14 +1,11 @@
 from collections.abc import Generator
 
 import pytest
-from apps.api.db import models  # noqa: F401
-from apps.api.db.base import Base
+from _testdb import create_test_engine, dispose_test_engine
 from apps.api.dependencies import get_db_session
 from apps.api.main import app, reset_rate_limiter_state
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
-from sqlalchemy.pool import StaticPool
 
 
 @pytest.fixture(autouse=True)
@@ -20,13 +17,8 @@ def reset_rate_limiter() -> Generator[None, None, None]:
 
 @pytest.fixture()
 def db_client() -> TestClient:
-    engine = create_engine(
-        "sqlite+pysqlite:///:memory:",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
+    engine = create_test_engine()
     TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-    Base.metadata.create_all(bind=engine)
 
     def override_get_db() -> Generator[Session, None, None]:
         db = TestingSessionLocal()
@@ -40,5 +32,4 @@ def db_client() -> TestClient:
         yield client
 
     app.dependency_overrides.clear()
-    Base.metadata.drop_all(bind=engine)
-    engine.dispose()
+    dispose_test_engine(engine)
