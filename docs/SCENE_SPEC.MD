@@ -520,17 +520,20 @@ z_index is integer; layer order is integer
 
 artifact IDs referenced by objects/jobs should exist in artifacts (or be null if pending)
 
-7. Recommended next step for implementation
+7. Source of truth and generated types
 
-Generate these code artifacts from this doc:
+The Pydantic models in `apps/api/models/scenespec.py` are the single source of truth. `pnpm gen:api` (`scripts/gen-api-types.sh`) generates the other forms from them:
 
-packages/shared/scenespec.ts (TS types + runtime validators)
+- `packages/shared/src/generated/api.ts`: TypeScript types for every API schema, via the OpenAPI document.
+- `packages/shared/schema/scenespec.schema.json`: JSON Schema for SceneSpec in request form.
 
-apps/api/models/scenespec.py (Pydantic models)
+`packages/shared` exposes friendly aliases:
 
-A single “upsert SceneSpec” API route and a “get SceneSpec” route
+- `SceneSpec`: the form the API returns, where every defaulted field is present.
+- `SceneSpecInput`: the form the API accepts, where defaulted fields may be omitted.
+- The API types: `JobRead`, `SceneRead`, and so on.
 
-Basic serializer/deserializer with schema_version migration hooks
+Never edit the generated files. After changing a model, run `pnpm gen:api` and fix any TypeScript errors it surfaces. `scripts/lint.sh` (pre-commit and CI) fails if the generated files are stale.
 
 8. Persistence, versions and limits (API)
 
