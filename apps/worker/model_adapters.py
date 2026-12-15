@@ -1,272 +1,144 @@
+"""Which renderer handles a generation job, and with which image backend.
+
+Configuration (environment):
+
+  AIIC_IMAGE_BACKEND                  auto (default) | comfyui | a1111 | fake
+  AIIC_IMAGE_BACKEND_SKETCH           per-job-type override (same values)
+  AIIC_IMAGE_BACKEND_OBJECT_RENDER    per-job-type override (same values)
+
+``auto`` picks ComfyUI if COMFYUI_BASE_URL is set, else SD WebUI if A1111_BASE_URL
+is set, else the fake placeholder adapters. The legacy SKETCH_ADAPTER_MODE /
+OBJECT_RENDER_ADAPTER_MODE variables are still honoured ("real" means A1111).
+Backends are created once per process and reused across jobs.
+"""
+
 from __future__ import annotations
 
-import base64
-import json
 import os
-from dataclasses import dataclass
-from io import BytesIO
+import threading
+from collections.abc import Callable
 from typing import Protocol
-from urllib import error, request
-from urllib.parse import urlparse
 
+from apps.worker.adapters.a1111 import SdWebUiBackend, SdWebUiClient
+from apps.worker.adapters.base import AdapterResult, ImageBackend
+from apps.worker.adapters.comfyui import ComfyUIBackend
+from apps.worker.adapters.http import MAX_ERROR_DETAIL_BYTES
+from apps.worker.adapters.renderers import ArtifactLoader, ObjectRenderer, SketchRenderer
 from apps.worker.fake_adapters import render_placeholder_png
-from apps.worker.job_queue import RetryableJobError
-from PIL import Image, ImageFilter, ImageOps
 
-MAX_ERROR_DETAIL_BYTES = 2048
+__all__ = [
+    "MAX_ERROR_DETAIL_BYTES",
+    "AdapterResult",
+    "GenerationAdapter",
+    "SdWebUiClient",
+    "reset_backend_cache",
+    "resolve_adapter",
+    "resolve_backend_name",
+]
 
+BACKEND_FACTORIES: dict[str, Callable[[], ImageBackend]] = {
+    "comfyui": ComfyUIBackend.from_env,
+    "a1111": SdWebUiBackend.from_env,
+}
+SUPPORTED_JOB_TYPES = ("SKETCH", "OBJECT_RENDER")
+_LEGACY_MODE_ENV = {
+    "SKETCH": "SKETCH_ADAPTER_MODE",
+    "OBJECT_RENDER": "OBJECT_RENDER_ADAPTER_MODE",
+}
+_LEGACY_REAL = {"real", "sd_webui", "true", "1", "yes"}
 
-@dataclass(frozen=True)
-class AdapterResult:
-    png_bytes: bytes
-    width: int
-    height: int
-    subtype: str
-    adapter_name: str
-    mask_png_bytes: bytes | None = None
-    mask_subtype: str | None = None
+_backends: dict[str, ImageBackend] = {}
+_backends_lock = threading.Lock()
 
 
 class GenerationAdapter(Protocol):
     def render(
-        self, *, scene_id: str, job_id: str, input_payload: dict[str, object]
+        self,
+        *,
+        scene_id: str,
+        job_id: str,
+        input_payload: dict[str, object],
+        load_artifact: ArtifactLoader | None = None,
     ) -> AdapterResult: ...
 
 
-def _prompt_from_payload(payload: dict[str, object]) -> tuple[str, str]:
-    metadata = payload.get("metadata")
-    if isinstance(metadata, dict):
-        compiled = metadata.get("compiled_prompt")
-        if isinstance(compiled, str) and compiled.strip():
-            negative = metadata.get("compiled_negative_prompt")
-            return compiled.strip(), (negative.strip() if isinstance(negative, str) else "")
+class _FakeAdapter:
+    """Instant placeholder output, used when no image backend is configured."""
 
-    prompt = payload.get("prompt")
-    negative = payload.get("negative_prompt")
-    return (
-        prompt.strip()
-        if isinstance(prompt, str) and prompt.strip()
-        else "high quality detailed subject",
-        negative.strip() if isinstance(negative, str) else "",
-    )
+    def __init__(self, job_type: str, name: str) -> None:
+        self.job_type = job_type
+        self.name = name
 
-
-def _img_to_png_bytes(image: Image.Image) -> bytes:
-    output = BytesIO()
-    image.save(output, format="PNG")
-    return output.getvalue()
-
-
-class FakeSketchAdapter:
     def render(
-        self, *, scene_id: str, job_id: str, input_payload: dict[str, object]
-    ) -> AdapterResult:
-        rendered = render_placeholder_png(job_type="SKETCH", scene_id=scene_id, job_id=job_id)
-        return AdapterResult(
-            png_bytes=rendered.png_bytes,
-            width=rendered.width,
-            height=rendered.height,
-            subtype=rendered.subtype,
-            adapter_name="fake_sketch_v1",
-        )
-
-
-class FakeObjectRenderAdapter:
-    def render(
-        self, *, scene_id: str, job_id: str, input_payload: dict[str, object]
-    ) -> AdapterResult:
-        rendered = render_placeholder_png(
-            job_type="OBJECT_RENDER", scene_id=scene_id, job_id=job_id
-        )
-        return AdapterResult(
-            png_bytes=rendered.png_bytes,
-            width=rendered.width,
-            height=rendered.height,
-            subtype=rendered.subtype,
-            adapter_name="fake_object_v1",
-        )
-
-
-class SdWebUiClient:
-    def __init__(self, base_url: str) -> None:
-        parsed = urlparse(base_url)
-        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-            raise ValueError("A1111_BASE_URL must be an absolute http(s) URL")
-        self.base_url = base_url.rstrip("/")
-
-    def txt2img(
         self,
         *,
-        prompt: str,
-        negative_prompt: str,
-        width: int,
-        height: int,
-        steps: int,
-        cfg_scale: float,
-    ) -> Image.Image:
-        payload = {
-            "prompt": prompt,
-            "negative_prompt": negative_prompt,
-            "width": width,
-            "height": height,
-            "steps": steps,
-            "cfg_scale": cfg_scale,
-            "sampler_name": "Euler a",
-            "batch_size": 1,
-            "n_iter": 1,
-        }
-        data = json.dumps(payload).encode("utf-8")
-        req = request.Request(
-            url=f"{self.base_url}/sdapi/v1/txt2img",
-            method="POST",
-            data=data,
-            headers={"Content-Type": "application/json"},
-        )
-
-        try:
-            with request.urlopen(req, timeout=120) as response:  # nosec B310
-                decoded = json.loads(response.read().decode("utf-8"))
-        except error.HTTPError as exc:
-            detail = exc.read(MAX_ERROR_DETAIL_BYTES).decode("utf-8", errors="replace")
-            message = f"SD WebUI request failed ({exc.code}): {detail}"
-            if exc.code == 429 or exc.code >= 500:
-                raise RetryableJobError(message) from exc
-            raise RuntimeError(message) from exc
-        except (error.URLError, TimeoutError, ConnectionError) as exc:
-            # Server down, still loading a model, or too slow: worth another attempt.
-            raise RetryableJobError(f"SD WebUI unreachable: {exc}") from exc
-        except json.JSONDecodeError as exc:
-            raise RuntimeError(f"SD WebUI returned invalid JSON: {exc}") from exc
-
-        images = decoded.get("images")
-        if not isinstance(images, list) or not images:
-            raise RuntimeError("SD WebUI did not return image outputs")
-
-        encoded = images[0]
-        if not isinstance(encoded, str) or not encoded:
-            raise RuntimeError("SD WebUI output image payload invalid")
-
-        encoded_payload = encoded.split(",", 1)[-1]
-        image_bytes = base64.b64decode(encoded_payload)
-        with Image.open(BytesIO(image_bytes)) as output:
-            return output.convert("RGB")
-
-
-class SdWebUiSketchAdapter:
-    def __init__(self, client: SdWebUiClient) -> None:
-        self.client = client
-
-    def render(
-        self, *, scene_id: str, job_id: str, input_payload: dict[str, object]
+        scene_id: str,
+        job_id: str,
+        input_payload: dict[str, object],
+        load_artifact: ArtifactLoader | None = None,
     ) -> AdapterResult:
-        prompt, negative_prompt = _prompt_from_payload(input_payload)
-        width = (
-            int(input_payload.get("width", 512))
-            if isinstance(input_payload.get("width"), int)
-            else 512
-        )
-        height = (
-            int(input_payload.get("height", 512))
-            if isinstance(input_payload.get("height"), int)
-            else 512
-        )
-
-        generated = self.client.txt2img(
-            prompt=f"line art sketch, monochrome, {prompt}",
-            negative_prompt=negative_prompt,
-            width=width,
-            height=height,
-            steps=20,
-            cfg_scale=6.0,
-        )
-
-        sketch = ImageOps.grayscale(generated).filter(ImageFilter.FIND_EDGES)
-        enhanced = ImageOps.autocontrast(sketch)
-        wire = ImageOps.colorize(enhanced, black="white", white="black").convert("RGBA")
-
+        rendered = render_placeholder_png(job_type=self.job_type, scene_id=scene_id, job_id=job_id)
         return AdapterResult(
-            png_bytes=_img_to_png_bytes(wire),
-            width=wire.width,
-            height=wire.height,
-            subtype="WIRE",
-            adapter_name="sd_webui_sketch_v1",
+            png_bytes=rendered.png_bytes,
+            width=rendered.width,
+            height=rendered.height,
+            subtype=rendered.subtype,
+            adapter_name=self.name,
         )
 
 
-class SdWebUiObjectRenderAdapter:
-    def __init__(self, client: SdWebUiClient) -> None:
-        self.client = client
+_FAKES = {
+    "SKETCH": _FakeAdapter("SKETCH", "fake_sketch_v1"),
+    "OBJECT_RENDER": _FakeAdapter("OBJECT_RENDER", "fake_object_v1"),
+}
 
-    def render(
-        self, *, scene_id: str, job_id: str, input_payload: dict[str, object]
-    ) -> AdapterResult:
-        prompt, negative_prompt = _prompt_from_payload(input_payload)
-        width = (
-            int(input_payload.get("width", 512))
-            if isinstance(input_payload.get("width"), int)
-            else 512
+
+def _auto_backend() -> str:
+    if os.getenv("COMFYUI_BASE_URL", "").strip():
+        return "comfyui"
+    if os.getenv("A1111_BASE_URL", "").strip():
+        return "a1111"
+    return "fake"
+
+
+def resolve_backend_name(job_type: str) -> str:
+    choice = os.getenv(f"AIIC_IMAGE_BACKEND_{job_type}", "").strip().lower()
+    if not choice:
+        legacy = os.getenv(_LEGACY_MODE_ENV.get(job_type, ""), "auto").strip().lower()
+        if legacy in _LEGACY_REAL:
+            choice = "a1111"
+        elif legacy not in {"", "auto"}:
+            choice = "fake"
+    if not choice:
+        choice = os.getenv("AIIC_IMAGE_BACKEND", "auto").strip().lower() or "auto"
+    if choice == "auto":
+        choice = _auto_backend()
+    if choice != "fake" and choice not in BACKEND_FACTORIES:
+        raise ValueError(
+            f"Unknown image backend '{choice}' for {job_type} "
+            f"(expected one of: auto, fake, {', '.join(sorted(BACKEND_FACTORIES))})"
         )
-        height = (
-            int(input_payload.get("height", 512))
-            if isinstance(input_payload.get("height"), int)
-            else 512
-        )
-
-        generated = self.client.txt2img(
-            prompt=f"isolated subject, clean silhouette, {prompt}",
-            negative_prompt=negative_prompt,
-            width=width,
-            height=height,
-            steps=28,
-            cfg_scale=7.0,
-        )
-
-        rgba = generated.convert("RGBA")
-        luma = ImageOps.grayscale(rgba)
-        alpha = luma.point(lambda value: 0 if value > 245 else 255)
-        rgba.putalpha(alpha)
-
-        mask = alpha.convert("L")
-
-        return AdapterResult(
-            png_bytes=_img_to_png_bytes(rgba),
-            width=rgba.width,
-            height=rgba.height,
-            subtype="RENDER",
-            adapter_name="sd_webui_object_v1",
-            mask_png_bytes=_img_to_png_bytes(mask),
-            mask_subtype="RMASK",
-        )
+    return choice
 
 
-def _real_model_enabled(env_value: str) -> bool:
-    normalized = env_value.strip().lower()
-    return normalized in {"real", "sd_webui", "true", "1", "yes"}
+def _backend(name: str) -> ImageBackend:
+    with _backends_lock:
+        if name not in _backends:
+            _backends[name] = BACKEND_FACTORIES[name]()
+        return _backends[name]
 
 
-def _real_adapter_available() -> bool:
-    return bool(os.getenv("A1111_BASE_URL"))
-
-
-def _resolve_sketch_adapter() -> GenerationAdapter:
-    mode = os.getenv("SKETCH_ADAPTER_MODE", "auto")
-    if _real_model_enabled(mode) or (mode == "auto" and _real_adapter_available()):
-        base_url = os.getenv("A1111_BASE_URL", "http://127.0.0.1:7860")
-        return SdWebUiSketchAdapter(SdWebUiClient(base_url))
-    return FakeSketchAdapter()
-
-
-def _resolve_object_adapter() -> GenerationAdapter:
-    mode = os.getenv("OBJECT_RENDER_ADAPTER_MODE", "auto")
-    if _real_model_enabled(mode) or (mode == "auto" and _real_adapter_available()):
-        base_url = os.getenv("A1111_BASE_URL", "http://127.0.0.1:7860")
-        return SdWebUiObjectRenderAdapter(SdWebUiClient(base_url))
-    return FakeObjectRenderAdapter()
+def reset_backend_cache() -> None:
+    """Drop cached backends (tests, or after changing configuration)."""
+    with _backends_lock:
+        _backends.clear()
 
 
 def resolve_adapter(job_type: str) -> GenerationAdapter:
-    if job_type == "SKETCH":
-        return _resolve_sketch_adapter()
-    if job_type == "OBJECT_RENDER":
-        return _resolve_object_adapter()
-    raise ValueError(f"No adapter configured for job type '{job_type}'")
+    if job_type not in SUPPORTED_JOB_TYPES:
+        raise ValueError(f"No adapter configured for job type '{job_type}'")
+    name = resolve_backend_name(job_type)
+    if name == "fake":
+        return _FAKES[job_type]
+    backend = _backend(name)
+    return SketchRenderer(backend) if job_type == "SKETCH" else ObjectRenderer(backend)

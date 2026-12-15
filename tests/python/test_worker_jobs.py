@@ -6,6 +6,7 @@ from _testdb import create_test_engine, dispose_test_engine
 from apps.api.db import models as db_models
 from apps.api.services.artifact_store import LocalArtifactStore
 from apps.worker import worker
+from apps.worker.adapters.base import AdapterResult
 from PIL import Image
 from sqlalchemy.orm import sessionmaker
 
@@ -190,21 +191,17 @@ def test_process_one_job_persists_mask_artifact_when_adapter_returns_mask(
         session.commit()
 
     class _MaskAdapter:
-        def render(self, *, scene_id: str, job_id: str, input_payload: dict[str, object]):
-            png_header = b"\x89PNG\r\n\x1a\n"
-            return type(
-                "Result",
-                (),
-                {
-                    "png_bytes": png_header + b"primary",
-                    "width": 64,
-                    "height": 64,
-                    "subtype": "RENDER",
-                    "adapter_name": "test_mask_adapter",
-                    "mask_png_bytes": png_header + b"mask",
-                    "mask_subtype": "RMASK",
-                },
-            )()
+        def render(self, *, scene_id, job_id, input_payload, load_artifact=None):
+            return AdapterResult(
+                png_bytes=_png_bytes(color=(10, 120, 210, 255)),
+                width=64,
+                height=64,
+                subtype="RENDER",
+                adapter_name="fake_mask_adapter",
+                mask_png_bytes=_png_bytes(color=(255, 255, 255, 255)),
+                mask_subtype="RMASK",
+                metadata={"seed": 1234},
+            )
 
     monkeypatch.setattr(worker, "get_session_local", lambda: session_local)
     monkeypatch.setattr(worker, "get_artifact_store", lambda: LocalArtifactStore(tmp_path))

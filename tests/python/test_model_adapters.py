@@ -5,6 +5,7 @@ from urllib import error
 
 import pytest
 from apps.worker import model_adapters
+from apps.worker.adapters import http
 from apps.worker.job_queue import RetryableJobError
 
 
@@ -12,7 +13,7 @@ def _call(monkeypatch, exc: Exception):
     def fake_urlopen(*_args, **_kwargs):
         raise exc
 
-    monkeypatch.setattr(model_adapters.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(http.request, "urlopen", fake_urlopen)
     client = model_adapters.SdWebUiClient("http://sd.local:7860")
     client.txt2img(prompt="p", negative_prompt="", width=64, height=64, steps=1, cfg_scale=1.0)
 
