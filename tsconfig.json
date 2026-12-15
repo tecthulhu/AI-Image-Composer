@@ -9,5 +9,11 @@
     "types": ["node", "vitest/globals"],
     "jsx": "react-jsx"
   },
-  "include": ["tests/**/*.ts", "tests/**/*.tsx", "vitest.config.mts", "eslint.config.mjs"]
+  "include": [
+    "tests/**/*.ts",
+    "tests/**/*.tsx",
+    "vitest.config.mts",
+    "eslint.config.mjs",
+    "playwright.config.ts"
+  ]
 }

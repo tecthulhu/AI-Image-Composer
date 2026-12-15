@@ -34,10 +34,13 @@
     "typecheck:js": "tsc --noEmit -p . && tsc --noEmit -p apps/web",
     "format:js": "prettier . --write",
     "format:js:check": "prettier . --check",
-    "test:js": "vitest run --passWithNoTests"
+    "test:js": "vitest run --passWithNoTests",
+    "test:e2e": "playwright test",
+    "test:e2e:install": "playwright install chromium"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.66.0",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/react": "^16.3.3",
     "@types/node": "^26.6.12",

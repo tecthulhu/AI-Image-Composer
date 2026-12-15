@@ -16,7 +16,7 @@ This document defines the baseline development workflow for AI-Image-Composer be
 - Package manager: `pnpm`
 - Linting: `eslint`
 - Formatting: `prettier`
-- Testing: `vitest`
+- Testing: `vitest` (unit + jsdom component tests in `tests/js`), Playwright (browser end-to-end tests in `tests/e2e`)
 
 ### Python
 
@@ -118,8 +118,8 @@ Run full containerized stack:
 
 ```bash
 make full-build
-make full-up
-docker compose -f docker-compose.full.yml run --rm api uv run alembic -c apps/api/alembic.ini upgrade head
+make full-up        # migrations run automatically (one-shot `migrate` service)
+make stack-smoke    # optional: verify the whole stack end to end
 ```
 
 `dev:worker` runs in polling mode and processes queued jobs.
@@ -286,6 +286,17 @@ make hooks-run
 - Add at least one happy-path and one failure-path test for new logic.
 - Prefer fast unit tests first; add integration tests for API/worker boundaries.
 - Keep deterministic tests by controlling randomness/seeds.
+
+### Browser end-to-end tests
+
+Behaviour that depends on real browser layout, such as canvas pointer mapping (SVG letterboxing, pan, zoom, drag), is covered by Playwright tests in `tests/e2e`. They start the Vite dev server and mock the API with `page.route`, so no backend is needed.
+
+```bash
+pnpm run test:e2e:install   # once: downloads Chromium (~130 MB)
+make e2e                    # or: pnpm run test:e2e
+```
+
+Failures keep a trace in `test-results/`; open it with `pnpm exec playwright show-trace <trace.zip>`. CI runs these in the `e2e` job.
 
 ### Coverage thresholds rollout
 
