@@ -1,8 +1,15 @@
-import { useMemo, useRef, useState } from "react";
-import type { PointerEventHandler, WheelEventHandler } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { PointerEventHandler } from "react";
 
 import type { SceneSpec } from "@ai-image-composer/shared";
-import { nextScaleFromWheel } from "./canvasMath";
+import {
+  clampDragDelta,
+  clampPoint,
+  clientToLocal,
+  nextScaleFromWheel,
+  zoomOffsetAt,
+  type Point,
+} from "./canvasMath";
 import type { ZoneDrawingMode } from "./ZoneEditor";
 
 interface SceneCanvasProps {
@@ -25,6 +32,7 @@ const VIEWBOX_WIDTH = 900;
 const VIEWBOX_HEIGHT = 600;
 const CANVAS_WIDTH = 820;
 const CANVAS_HEIGHT = 520;
+const DEFAULT_VIEW = { scale: 1, offset: { x: 30, y: 30 } };
 
 interface CanvasObject {
   id: string;
@@ -83,14 +91,20 @@ export function SceneCanvas({
   onSelectObject,
 }: SceneCanvasProps) {
   const canvasRef = useRef<HTMLDivElement | null>(null);
-  const [scale, setScale] = useState(1);
-  const [offset, setOffset] = useState({ x: 30, y: 30 });
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const sceneGroupRef = useRef<SVGGElement | null>(null);
+  // Scale and offset change together when zooming about the cursor.
+  const [view, setView] = useState(DEFAULT_VIEW);
+  const { scale, offset } = view;
   const [isPanning, setIsPanning] = useState(false);
-  const [panStart, setPanStart] = useState<{ x: number; y: number } | null>(null);
-  const [dragState, setDragState] = useState<{
-    objectId: string;
-    point: { x: number; y: number };
-  } | null>(null);
+  // Gesture bookkeeping lives in refs: pointermove can fire several times per render,
+  // so deltas are always computed from the gesture start, never from render state.
+  const panRef = useRef<{ startView: Point; startOffset: Point } | null>(null);
+  const dragRef = useRef<{ objectId: string; startPointer: Point; object: CanvasObject } | null>(
+    null,
+  );
+  // Live drag preview; the move is committed once, on release (one undo step).
+  const [dragPreview, setDragPreview] = useState<{ objectId: string; delta: Point } | null>(null);
   const [rectDraft, setRectDraft] = useState<{
     start: { x: number; y: number };
     current: { x: number; y: number };
@@ -124,26 +138,52 @@ export function SceneCanvas({
     return lookup;
   }, [visibleLayers]);
 
-  const onWheel: WheelEventHandler<HTMLDivElement> = (event) => {
-    event.preventDefault();
-    setScale((current) => nextScaleFromWheel(current, event.deltaY));
+  /** Client point -> viewBox units (outside the pan/zoom group). */
+  const pointerToView = (event: { clientX: number; clientY: number }): Point | null => {
+    const ctm = svgRef.current?.getScreenCTM();
+    return ctm ? clientToLocal(ctm, { x: event.clientX, y: event.clientY }) : null;
   };
 
-  const pointerToScene = (event: { clientX: number; clientY: number }) => {
-    const target = canvasRef.current?.querySelector(".canvas-svg");
-    if (!target) {
+  /** Client point -> scene units (inside the pan/zoom group), optionally clamped. */
+  const pointerToScene = (
+    event: { clientX: number; clientY: number },
+    { clamp = true }: { clamp?: boolean } = {},
+  ): Point | null => {
+    const ctm = sceneGroupRef.current?.getScreenCTM();
+    const point = ctm ? clientToLocal(ctm, { x: event.clientX, y: event.clientY }) : null;
+    if (!point) {
       return null;
     }
-    const rect = target.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) {
-      return null;
-    }
-    const svgX = ((event.clientX - rect.left) / rect.width) * VIEWBOX_WIDTH;
-    const svgY = ((event.clientY - rect.top) / rect.height) * VIEWBOX_HEIGHT;
-    const x = Math.min(CANVAS_WIDTH, Math.max(0, (svgX - offset.x) / scale));
-    const y = Math.min(CANVAS_HEIGHT, Math.max(0, (svgY - offset.y) / scale));
-    return { x, y };
+    return clamp ? clampPoint(point, CANVAS_WIDTH, CANVAS_HEIGHT) : point;
   };
+
+  // React attaches wheel listeners as passive, so preventDefault() there cannot stop
+  // the page from scrolling. Register a non-passive native listener instead.
+  useEffect(() => {
+    const surface = canvasRef.current;
+    if (!surface) {
+      return;
+    }
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault();
+      const ctm = svgRef.current?.getScreenCTM();
+      const pivot = ctm ? clientToLocal(ctm, { x: event.clientX, y: event.clientY }) : null;
+      setView((current) => {
+        const nextScale = nextScaleFromWheel(current.scale, event.deltaY);
+        if (nextScale === current.scale) {
+          return current;
+        }
+        return {
+          scale: nextScale,
+          offset: pivot
+            ? zoomOffsetAt(current.offset, current.scale, nextScale, pivot)
+            : current.offset,
+        };
+      });
+    };
+    surface.addEventListener("wheel", onWheel, { passive: false });
+    return () => surface.removeEventListener("wheel", onWheel);
+  }, []);
 
   const onPointerDown: PointerEventHandler<HTMLDivElement> = (event) => {
     if (event.button !== 0) {
@@ -182,9 +222,9 @@ export function SceneCanvas({
       onSelectObject(objectId);
       const isAnchored = selectedObject.anchored;
       if (!isAnchored && zoneDrawingMode === "NONE" && onMoveObject) {
-        const point = pointerToScene(event);
+        const point = pointerToScene(event, { clamp: false });
         if (point) {
-          setDragState({ objectId, point });
+          dragRef.current = { objectId, startPointer: point, object: selectedObject };
           (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
         }
       }
@@ -192,8 +232,12 @@ export function SceneCanvas({
     }
     onSelectObject(null);
 
+    const startView = pointerToView(event);
+    if (!startView) {
+      return;
+    }
+    panRef.current = { startView, startOffset: offset };
     setIsPanning(true);
-    setPanStart({ x: event.clientX - offset.x, y: event.clientY - offset.y });
     (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
   };
 
@@ -214,29 +258,66 @@ export function SceneCanvas({
       return;
     }
 
-    if (dragState && zoneDrawingMode === "NONE") {
-      const point = pointerToScene(event);
-      if (!point || !onMoveObject) {
+    const drag = dragRef.current;
+    if (drag && zoneDrawingMode === "NONE") {
+      const point = pointerToScene(event, { clamp: false });
+      if (!point) {
         return;
       }
-      const deltaX = point.x - dragState.point.x;
-      const deltaY = point.y - dragState.point.y;
-      if (Math.abs(deltaX) >= 0.5 || Math.abs(deltaY) >= 0.5) {
-        onMoveObject(dragState.objectId, Number(deltaX.toFixed(2)), Number(deltaY.toFixed(2)));
-        setDragState({ objectId: dragState.objectId, point });
-      }
+      const delta = clampDragDelta(
+        drag.object,
+        { x: point.x - drag.startPointer.x, y: point.y - drag.startPointer.y },
+        { width: CANVAS_WIDTH, height: CANVAS_HEIGHT },
+      );
+      setDragPreview({ objectId: drag.objectId, delta });
       return;
     }
 
-    if (!isPanning || !panStart) {
+    const pan = panRef.current;
+    if (!pan) {
       return;
     }
-    setOffset({ x: event.clientX - panStart.x, y: event.clientY - panStart.y });
+    // Pan in viewBox units: the offset is applied inside the SVG, not in CSS pixels.
+    const current = pointerToView(event);
+    if (!current) {
+      return;
+    }
+    setView((existing) => ({
+      ...existing,
+      offset: {
+        x: pan.startOffset.x + (current.x - pan.startView.x),
+        y: pan.startOffset.y + (current.y - pan.startView.y),
+      },
+    }));
+  };
+
+  const finishDrag = (commit: boolean) => {
+    const drag = dragRef.current;
+    dragRef.current = null;
+    const preview = dragPreview;
+    setDragPreview(null);
+    if (!commit || !drag || !preview || !onMoveObject) {
+      return;
+    }
+    const { x, y } = preview.delta;
+    if (Math.abs(x) >= 0.5 || Math.abs(y) >= 0.5) {
+      onMoveObject(drag.objectId, Number(x.toFixed(2)), Number(y.toFixed(2)));
+    }
+  };
+
+  const cancelGesture: PointerEventHandler<HTMLDivElement> = () => {
+    if (dragRef.current) {
+      finishDrag(false);
+      return;
+    }
+    setRectDraft(null);
+    panRef.current = null;
+    setIsPanning(false);
   };
 
   const stopPanning: PointerEventHandler<HTMLDivElement> = () => {
-    if (dragState) {
-      setDragState(null);
+    if (dragRef.current) {
+      finishDrag(true);
       return;
     }
 
@@ -253,8 +334,8 @@ export function SceneCanvas({
       return;
     }
 
+    panRef.current = null;
     setIsPanning(false);
-    setPanStart(null);
   };
 
   return (
@@ -262,8 +343,8 @@ export function SceneCanvas({
       <div className="canvas-header">
         <h2>Canvas</h2>
         <div className="canvas-controls">
-          <button type="button" className="mini-button" onClick={() => setScale(1)}>
-            Reset Zoom
+          <button type="button" className="mini-button" onClick={() => setView(DEFAULT_VIEW)}>
+            Reset View
           </button>
           <span>{Math.round(scale * 100)}%</span>
         </div>
@@ -272,19 +353,19 @@ export function SceneCanvas({
       <div
         ref={canvasRef}
         className={`canvas-surface ${isPanning ? "is-panning" : ""}`}
-        onWheel={onWheel}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={stopPanning}
-        onPointerCancel={stopPanning}
+        onPointerCancel={cancelGesture}
       >
         <svg
+          ref={svgRef}
           className="canvas-svg"
           viewBox={`0 0 ${VIEWBOX_WIDTH} ${VIEWBOX_HEIGHT}`}
           role="img"
           aria-label="Scene canvas viewport"
         >
-          <g transform={`translate(${offset.x}, ${offset.y}) scale(${scale})`}>
+          <g ref={sceneGroupRef} transform={`translate(${offset.x}, ${offset.y}) scale(${scale})`}>
             <rect
               x={0}
               y={0}
@@ -360,7 +441,15 @@ export function SceneCanvas({
               />
             ) : null}
 
-            {canvasObjects.map((object) => {
+            {canvasObjects.map((baseObject) => {
+              const object =
+                dragPreview?.objectId === baseObject.id
+                  ? {
+                      ...baseObject,
+                      x: baseObject.x + dragPreview.delta.x,
+                      y: baseObject.y + dragPreview.delta.y,
+                    }
+                  : baseObject;
               const layerInfo = layerById.get(object.layerId);
               if (!layerInfo) {
                 return null;
