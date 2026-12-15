@@ -1,5 +1,6 @@
 import argparse
 import logging
+import math
 import os
 import signal
 import threading
@@ -8,6 +9,7 @@ from io import BytesIO
 
 from apps.api.db import models as db_models
 from apps.api.db.session import get_session_local
+from apps.api.models.scenespec import MAX_CANVAS_SIDE, MAX_OBJECT_SIDE
 from apps.api.services.artifact_store import LocalArtifactStore
 from apps.worker.fake_adapters import render_placeholder_png
 from apps.worker.job_queue import (
@@ -152,8 +154,9 @@ def _resolve_canvas_size(scene_spec: dict[str, object]) -> tuple[int, int]:
     if not isinstance(canvas, dict):
         return default_width, default_height
 
-    width = max(1, _to_int(canvas.get("width"), default_width))
-    height = max(1, _to_int(canvas.get("height"), default_height))
+    # The API bounds stored specs; clamp again so the worker never trusts raw input.
+    width = min(MAX_CANVAS_SIDE, max(1, _to_int(canvas.get("width"), default_width)))
+    height = min(MAX_CANVAS_SIDE, max(1, _to_int(canvas.get("height"), default_height)))
     return width, height
 
 
@@ -210,6 +213,79 @@ def _ordered_visible_objects(scene_spec: dict[str, object]) -> list[dict[str, ob
     return [entry[2] for entry in sortable]
 
 
+def _object_render_size(object_payload: dict[str, object]) -> tuple[int, int]:
+    """Rendered (scaled) size of an object in canvas pixels, bounded."""
+    width = _to_float(object_payload.get("width"), 120) * _to_float(
+        object_payload.get("scale_x"), 1
+    )
+    height = _to_float(object_payload.get("height"), 84) * _to_float(
+        object_payload.get("scale_y"), 1
+    )
+    return (
+        min(MAX_OBJECT_SIDE, max(1, int(round(width)))),
+        min(MAX_OBJECT_SIDE, max(1, int(round(height)))),
+    )
+
+
+def _object_footprint(object_payload: dict[str, object]) -> tuple[int, int, int, int]:
+    """Canvas-space bounding box (x, y, w, h) of an object as rendered: scaled, then
+    rotated about its center. Used both to place objects and to pick zone members."""
+    width, height = _object_render_size(object_payload)
+    center_x = _to_float(object_payload.get("x"), 0) + width / 2
+    center_y = _to_float(object_payload.get("y"), 0) + height / 2
+    theta = math.radians(_to_float(object_payload.get("rotation_deg"), 0))
+    box_w = abs(width * math.cos(theta)) + abs(height * math.sin(theta))
+    box_h = abs(width * math.sin(theta)) + abs(height * math.cos(theta))
+    eps = 1e-6  # cos(90deg) is ~6e-17, not 0: don't let float noise round a side up
+    return (
+        int(math.floor(center_x - box_w / 2 + eps)),
+        int(math.floor(center_y - box_h / 2 + eps)),
+        max(1, int(math.ceil(box_w - eps))),
+        max(1, int(math.ceil(box_h - eps))),
+    )
+
+
+def _composite_at(canvas: Image.Image, image: Image.Image, x: int, y: int) -> None:
+    """Alpha-composite ``image`` over ``canvas`` at (x, y), clipped to the canvas.
+
+    Uses the Porter-Duff "over" operator. ``Image.paste(img, pos, img)`` (used before)
+    blends the alpha channel linearly, darkening semi-transparent edges and halving
+    alpha on transparent backgrounds.
+    """
+    left, top = max(0, -x), max(0, -y)
+    right = min(image.width, canvas.width - x)
+    bottom = min(image.height, canvas.height - y)
+    if right <= left or bottom <= top:
+        return
+    canvas.alpha_composite(image, dest=(x + left, y + top), source=(left, top, right, bottom))
+
+
+def _place_object(
+    canvas: Image.Image,
+    rgba_image: Image.Image,
+    object_payload: dict[str, object],
+    origin: tuple[int, int] = (0, 0),
+) -> None:
+    """Scale, rotate and composite an object's artifact onto ``canvas``, whose top-left
+    sits at ``origin`` in scene coordinates (non-zero for zone canvases)."""
+    width, height = _object_render_size(object_payload)
+    resized = rgba_image.resize((width, height), Image.Resampling.BICUBIC)
+    rotation_deg = _to_float(object_payload.get("rotation_deg"), 0)
+    placed = (
+        resized.rotate(-rotation_deg, expand=True, resample=Image.Resampling.BICUBIC)
+        if rotation_deg
+        else resized
+    )
+    center_x = _to_float(object_payload.get("x"), 0) + width / 2
+    center_y = _to_float(object_payload.get("y"), 0) + height / 2
+    _composite_at(
+        canvas,
+        placed,
+        int(round(center_x - placed.width / 2 - origin[0])),
+        int(round(center_y - placed.height / 2 - origin[1])),
+    )
+
+
 def _render_final_composite(db: Session, job: db_models.Job) -> tuple[bytes, int, int, int]:
     scene_spec = _extract_scene_spec(job)
     if scene_spec is None:
@@ -247,38 +323,7 @@ def _render_final_composite(db: Session, job: db_models.Job) -> tuple[bytes, int
             _append_job_log(job, f"Failed to decode artifact {artifact_id}: {exc}")
             continue
 
-        width_px = max(
-            1,
-            int(
-                round(
-                    _to_float(object_payload.get("width"), 120)
-                    * _to_float(object_payload.get("scale_x"), 1)
-                )
-            ),
-        )
-        height_px = max(
-            1,
-            int(
-                round(
-                    _to_float(object_payload.get("height"), 84)
-                    * _to_float(object_payload.get("scale_y"), 1)
-                )
-            ),
-        )
-
-        resized_image = rgba_image.resize((width_px, height_px), Image.Resampling.BICUBIC)
-        rotation_deg = _to_float(object_payload.get("rotation_deg"), 0)
-        placed_image = (
-            resized_image.rotate(-rotation_deg, expand=True, resample=Image.Resampling.BICUBIC)
-            if rotation_deg
-            else resized_image
-        )
-
-        center_x = _to_float(object_payload.get("x"), 0) + width_px / 2
-        center_y = _to_float(object_payload.get("y"), 0) + height_px / 2
-        paste_x = int(round(center_x - placed_image.width / 2))
-        paste_y = int(round(center_y - placed_image.height / 2))
-        canvas.paste(placed_image, (paste_x, paste_y), placed_image)
+        _place_object(canvas, rgba_image, object_payload)
         composed_objects += 1
 
     output = BytesIO()
@@ -323,15 +368,13 @@ def _zone_bounds(
                     max(1, max_y - min_y),
                 )
 
-    x = max(0, _to_int(shape.get("x"), 0))
-    y = max(0, _to_int(shape.get("y"), 0))
-    width = max(1, _to_int(shape.get("width"), 1))
-    height = max(1, _to_int(shape.get("height"), 1))
-    if x + width > canvas_width:
-        width = max(1, canvas_width - x)
-    if y + height > canvas_height:
-        height = max(1, canvas_height - y)
-    return (x, y, width, height)
+    raw_x = _to_int(shape.get("x"), 0)
+    raw_y = _to_int(shape.get("y"), 0)
+    left = min(max(0, raw_x), max(0, canvas_width - 1))
+    top = min(max(0, raw_y), max(0, canvas_height - 1))
+    right = min(canvas_width, raw_x + max(1, _to_int(shape.get("width"), 1)))
+    bottom = min(canvas_height, raw_y + max(1, _to_int(shape.get("height"), 1)))
+    return (left, top, max(1, right - left), max(1, bottom - top))
 
 
 def _intersects(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> bool:
@@ -349,13 +392,7 @@ def _infer_zone_object_ids(
         object_id = object_payload.get("id")
         if not isinstance(object_id, str):
             continue
-        object_bounds = (
-            _to_int(object_payload.get("x"), 0),
-            _to_int(object_payload.get("y"), 0),
-            max(1, _to_int(object_payload.get("width"), 1)),
-            max(1, _to_int(object_payload.get("height"), 1)),
-        )
-        if _intersects(zone_bounds, object_bounds):
+        if _intersects(zone_bounds, _object_footprint(object_payload)):
             included.append(object_id)
     return included
 
@@ -483,40 +520,10 @@ def _render_zone_composite(
                 )
                 continue
 
-            width_px = max(
-                1,
-                int(
-                    round(
-                        _to_float(object_payload.get("width"), 120)
-                        * _to_float(object_payload.get("scale_x"), 1)
-                    )
-                ),
-            )
-            height_px = max(
-                1,
-                int(
-                    round(
-                        _to_float(object_payload.get("height"), 84)
-                        * _to_float(object_payload.get("scale_y"), 1)
-                    )
-                ),
-            )
-            resized_image = rgba_image.resize((width_px, height_px), Image.Resampling.BICUBIC)
-            rotation_deg = _to_float(object_payload.get("rotation_deg"), 0)
-            placed_image = (
-                resized_image.rotate(-rotation_deg, expand=True, resample=Image.Resampling.BICUBIC)
-                if rotation_deg
-                else resized_image
-            )
-
-            center_x = _to_float(object_payload.get("x"), 0) + width_px / 2
-            center_y = _to_float(object_payload.get("y"), 0) + height_px / 2
-            paste_x = int(round(center_x - placed_image.width / 2 - zone_x))
-            paste_y = int(round(center_y - placed_image.height / 2 - zone_y))
-            zone_canvas.paste(placed_image, (paste_x, paste_y), placed_image)
+            _place_object(zone_canvas, rgba_image, object_payload, origin=(zone_x, zone_y))
             rendered_object_count += 1
 
-        canvas.paste(zone_canvas, (zone_x, zone_y), zone_canvas)
+        _composite_at(canvas, zone_canvas, zone_x, zone_y)
         composed_zone_count += 1
         _append_job_log(
             job,
@@ -619,6 +626,48 @@ def _style_harmonization_settings(scene_spec: dict[str, object] | None) -> tuple
     return palette_preset, lighting_profile, harmonization_strength
 
 
+def _refine_image(
+    source_image: Image.Image,
+    *,
+    strength: float,
+    palette_preset: str,
+    lighting_profile: str,
+    harmonization_strength: float,
+) -> Image.Image:
+    """Seam-softening + palette/lighting harmonization pass (RGBA in, RGBA out)."""
+    blur_radius = max(0.5, 2.4 * strength)
+    # Blur premultiplied so transparent pixels' (black) color doesn't bleed into edges.
+    softened = (
+        source_image.convert("RGBa")
+        .filter(ImageFilter.GaussianBlur(radius=blur_radius))
+        .convert("RGBA")
+    )
+    blend_alpha = min(0.6, max(0.08, 0.55 * strength))
+    blended = Image.blend(source_image, softened, blend_alpha)
+
+    # Tint and sharpen color only. Blending with opaque overlays used to raise the
+    # alpha of transparent areas, fogging them.
+    alpha = blended.getchannel("A")
+    colorized = blended.convert("RGB")
+    palette_tint = PALETTE_TINTS.get(palette_preset)
+    if palette_tint and harmonization_strength > 0:
+        tint_overlay = Image.new("RGB", blended.size, palette_tint)
+        tint_alpha = min(0.35, max(0.0, 0.08 + (0.2 * harmonization_strength)))
+        colorized = Image.blend(colorized, tint_overlay, tint_alpha)
+
+    lighting_tint = LIGHTING_TINTS.get(lighting_profile)
+    if lighting_tint and harmonization_strength > 0:
+        light_overlay = Image.new("RGB", blended.size, lighting_tint)
+        light_alpha = min(0.2, max(0.0, 0.04 + (0.12 * harmonization_strength)))
+        colorized = Image.blend(colorized, light_overlay, light_alpha)
+
+    refined = colorized.filter(
+        ImageFilter.UnsharpMask(radius=1.2, percent=max(40, int(60 + 90 * strength)), threshold=3)
+    )
+    refined.putalpha(alpha)
+    return refined
+
+
 def _render_refinement_pass(
     db: Session,
     job: db_models.Job,
@@ -627,10 +676,12 @@ def _render_refinement_pass(
     input_payload = _input_payload(job)
     source_artifact_id = input_payload.get("source_artifact_id")
     if not isinstance(source_artifact_id, str) or not source_artifact_id:
+        # Refine the latest composite, never a previous refine: re-refining compounded
+        # blur and tint on every run.
         source_artifact_id = _latest_scene_artifact_for_job_types(
             db,
             job.scene_id,
-            ["ZONE_RENDER", "FINAL_COMPOSITE", "REFINE"],
+            ["ZONE_RENDER", "FINAL_COMPOSITE"],
         )
 
     strength = _refine_strength(scene_spec)
@@ -659,26 +710,12 @@ def _render_refinement_pass(
                 source_image = fallback_image.convert("RGBA")
             source_artifact_id = "generated_fallback_placeholder"
 
-    blur_radius = max(0.5, 2.4 * strength)
-    softened = source_image.filter(ImageFilter.GaussianBlur(radius=blur_radius))
-    blend_alpha = min(0.6, max(0.08, 0.55 * strength))
-    blended = Image.blend(source_image, softened, blend_alpha)
-
-    colorized = blended
-    palette_tint = PALETTE_TINTS.get(palette_preset)
-    if palette_tint and harmonization_strength > 0:
-        tint_overlay = Image.new("RGBA", blended.size, (*palette_tint, 255))
-        tint_alpha = min(0.35, max(0.0, 0.08 + (0.2 * harmonization_strength)))
-        colorized = Image.blend(colorized, tint_overlay, tint_alpha)
-
-    lighting_tint = LIGHTING_TINTS.get(lighting_profile)
-    if lighting_tint and harmonization_strength > 0:
-        light_overlay = Image.new("RGBA", blended.size, (*lighting_tint, 255))
-        light_alpha = min(0.2, max(0.0, 0.04 + (0.12 * harmonization_strength)))
-        colorized = Image.blend(colorized, light_overlay, light_alpha)
-
-    refined = colorized.filter(
-        ImageFilter.UnsharpMask(radius=1.2, percent=max(40, int(60 + 90 * strength)), threshold=3)
+    refined = _refine_image(
+        source_image,
+        strength=strength,
+        palette_preset=palette_preset,
+        lighting_profile=lighting_profile,
+        harmonization_strength=harmonization_strength,
     )
 
     return (

@@ -1,10 +1,10 @@
-from apps.api.models.scenespec import SceneSpec
+from apps.api.models.scenespec import MAX_PROMPT_CHARS, SceneSpec
 from pydantic import BaseModel, Field
 
 
 class ProjectCreate(BaseModel):
     name: str = Field(min_length=1, max_length=255)
-    description: str | None = None
+    description: str | None = Field(default=None, max_length=MAX_PROMPT_CHARS)
 
 
 class ProjectRead(BaseModel):
@@ -18,9 +18,9 @@ class ProjectRead(BaseModel):
 class SceneCreate(BaseModel):
     project_id: str
     title: str = Field(min_length=1, max_length=255)
-    overarching_prompt: str = ""
-    style_preset: str = "default"
-    seed_policy: str = "per_job"
+    overarching_prompt: str = Field(default="", max_length=MAX_PROMPT_CHARS)
+    style_preset: str = Field(default="default", min_length=1, max_length=64)
+    seed_policy: str = Field(default="per_job", min_length=1, max_length=64)
 
 
 class SceneRead(BaseModel):

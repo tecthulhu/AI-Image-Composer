@@ -48,6 +48,12 @@ class Scene(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+    # Current working spec written by autosave; NULL means "use the latest version".
+    draft_spec_json: Mapped[dict | None] = mapped_column(JSONType, nullable=True)
+    # Counter behind scene_versions.version_number (incremented atomically).
+    latest_version_number: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
 
     __table_args__ = (Index("ix_scenes_project_id", "project_id"),)
 
