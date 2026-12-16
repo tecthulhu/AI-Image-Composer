@@ -29,7 +29,15 @@ With `auto`, the worker uses ComfyUI if `COMFYUI_BASE_URL` is set, else SD WebUI
    export AIIC_GEN_BASE_RESOLUTION=1024                 # 512 for SD 1.5 checkpoints
    ```
 
-3. Recommended: install a background-removal model for clean object cutouts. Put [BiRefNet](https://huggingface.co/ZhengPeng7/BiRefNet) (`model.safetensors`, MIT, about 440 MB) in `models/background_removal/` (for example as `birefnet.safetensors`), then:
+3. Recommended, so renders follow the selected wireframe: install a scribble ControlNet for your checkpoint. For SDXL, [xinsir/controlnet-scribble-sdxl-1.0](https://huggingface.co/xinsir/controlnet-scribble-sdxl-1.0) (`diffusion_pytorch_model.safetensors`, Apache-2.0, about 2.5 GB) works well. Put it in `models/controlnet/` (for example as `xinsir_scribble_sdxl.safetensors`), then:
+
+   ```bash
+   export COMFYUI_CONTROLNET="xinsir_scribble_sdxl.safetensors"
+   ```
+
+   Wireframes are inverted to light-on-dark before use (`COMFYUI_CONTROLNET_INVERT`, default true), which is what scribble models expect.
+
+4. Recommended: install a background-removal model for clean object cutouts. Put [BiRefNet](https://huggingface.co/ZhengPeng7/BiRefNet) (`model.safetensors`, MIT, about 440 MB) in `models/background_removal/` (for example as `birefnet.safetensors`), then:
 
    ```bash
    export COMFYUI_BG_REMOVAL_MODEL="birefnet.safetensors"
@@ -62,7 +70,7 @@ The worker uses `POST /sdapi/v1/txt2img`, or `/img2img` when a wireframe is used
 - **Settings:** `steps`, `cfg_scale` and `sampler` come from the scene's `settings.defaults`. A sampler of `default` means the backend's default. Sampler names are backend-specific, for example ComfyUI `dpmpp_2m` versus A1111 `DPM++ 2M`.
 - **Seed:** the job's `input.seed` if given, else a scene `seed_policy` of `fixed:<n>`, else random. **The seed is always recorded** in the artifact metadata, together with steps, cfg, size, prompt, backend, checkpoint and mode, so a result can be reproduced.
 - **Wireframe conditioning** for `OBJECT_RENDER` jobs with a selected wireframe:
-  - **With ControlNet** (`COMFYUI_CONTROLNET`): the wireframe is the control hint (`AIIC_WIREFRAME_CONTROL_STRENGTH`, default 0.85). This is the supported way to make renders follow a wireframe.
+  - **With ControlNet** (`COMFYUI_CONTROLNET`): the wireframe is the control hint (`AIIC_WIREFRAME_CONTROL_STRENGTH`, default 0.6). This is the supported way to make renders follow a wireframe.
   - **Without ControlNet:** the wireframe is not used by default, and the artifact records `conditioning.mode: "none"`. On SDXL, using a line-art wireframe as an img2img init pulled renders toward the black-on-white sketch look at every useful denoise level (0.75–0.95). Opt in with `AIIC_WIREFRAME_IMG2IMG=true` (denoise `AIIC_WIREFRAME_DENOISE`, default 0.9).
 - **Cutouts:**
   - **With a background-removal model** (`COMFYUI_BG_REMOVAL_MODEL`): its mask, computed in the same ComfyUI workflow.
