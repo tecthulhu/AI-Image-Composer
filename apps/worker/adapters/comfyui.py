@@ -28,8 +28,9 @@ from PIL import Image
 SERVICE = "ComfyUI"
 DEFAULT_SAMPLER = "euler_ancestral"
 DEFAULT_SCHEDULER = "normal"
-# Nodes whose output image is the result.
+# Nodes whose output images are the result (and the optional foreground mask).
 OUTPUT_NODE = "out"
+MASK_OUTPUT_NODE = "out_mask"
 
 
 @dataclass(frozen=True)
@@ -37,6 +38,9 @@ class ComfyUISettings:
     base_url: str
     checkpoint: str
     controlnet: str | None = None
+    # Background-removal model (e.g. BiRefNet) in models/background_removal, used for
+    # object cutouts via the core RemoveBackground node. None = heuristic cutout.
+    bg_removal_model: str | None = None
     # Invert control images: wireframes are dark lines on white, while scribble/lineart
     # ControlNets expect light lines on black.
     invert_control: bool = True
@@ -60,6 +64,7 @@ class ComfyUISettings:
             base_url=validate_base_url(base_url, setting="COMFYUI_BASE_URL"),
             checkpoint=checkpoint,
             controlnet=os.getenv("COMFYUI_CONTROLNET", "").strip() or None,
+            bg_removal_model=os.getenv("COMFYUI_BG_REMOVAL_MODEL", "").strip() or None,
             invert_control=os.getenv("COMFYUI_CONTROLNET_INVERT", "true").lower()
             not in {"0", "false", "no"},
             scheduler=os.getenv("COMFYUI_SCHEDULER", DEFAULT_SCHEDULER).strip()
@@ -166,6 +171,22 @@ def build_workflow(
     }
     # PreviewImage keeps results in ComfyUI's temp folder instead of its outputs.
     wf[OUTPUT_NODE] = {"class_type": "PreviewImage", "inputs": {"images": ["decode", 0]}}
+
+    if request.want_mask and settings.bg_removal_model:
+        wf["bg_model"] = {
+            "class_type": "LoadBackgroundRemovalModel",
+            "inputs": {"bg_removal_name": settings.bg_removal_model},
+        }
+        # RemoveBackground's MASK is 1.0 on the subject, 0.0 on the background.
+        wf["bg_mask"] = {
+            "class_type": "RemoveBackground",
+            "inputs": {"bg_removal_model": ["bg_model", 0], "image": ["decode", 0]},
+        }
+        wf["bg_mask_img"] = {"class_type": "MaskToImage", "inputs": {"mask": ["bg_mask", 0]}}
+        wf[MASK_OUTPUT_NODE] = {
+            "class_type": "PreviewImage",
+            "inputs": {"images": ["bg_mask_img", 0]},
+        }
     return wf
 
 
@@ -287,8 +308,8 @@ class ComfyUIBackend:
         except Exception:  # noqa: BLE001 - best effort cleanup
             return
 
-    def _fetch_output(self, entry: dict) -> Image.Image:
-        images = (entry.get("outputs", {}).get(OUTPUT_NODE) or {}).get("images") or []
+    def _fetch_output(self, entry: dict, node: str = OUTPUT_NODE) -> Image.Image:
+        images = (entry.get("outputs", {}).get(node) or {}).get("images") or []
         if not images:
             raise RuntimeError(f"{SERVICE} finished without an output image")
         ref = images[0]
@@ -320,11 +341,16 @@ class ComfyUIBackend:
             request, self.settings, init_image_name=init_name, control_image_name=control_name
         )
         prompt_id = self._queue(workflow)
-        image = self._fetch_output(self._wait(prompt_id))
+        entry = self._wait(prompt_id)
+        image = self._fetch_output(entry)
+        mask = None
+        if MASK_OUTPUT_NODE in workflow:
+            mask = self._fetch_output(entry, MASK_OUTPUT_NODE).convert("L")
         mode = "img2img" if init_name else "txt2img"
         return GeneratedImage(
             image=image,
             seed=request.seed,
+            mask=mask,
             details={
                 "backend": self.name,
                 "checkpoint": self.settings.checkpoint,
@@ -332,6 +358,7 @@ class ComfyUIBackend:
                 "sampler": request.sampler or DEFAULT_SAMPLER,
                 "scheduler": self.settings.scheduler,
                 "prompt_id": prompt_id,
+                **({"cutout": self.settings.bg_removal_model} if mask is not None else {}),
             },
         )
 

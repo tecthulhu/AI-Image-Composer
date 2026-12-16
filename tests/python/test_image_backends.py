@@ -28,7 +28,10 @@ from apps.worker.job_queue import RetryableJobError
 from PIL import Image, ImageDraw
 
 SETTINGS = RenderSettings(
-    base_resolution=1024, wireframe_denoise=0.6, wireframe_control_strength=0.9
+    base_resolution=1024,
+    wireframe_img2img=True,
+    wireframe_denoise=0.6,
+    wireframe_control_strength=0.9,
 )
 
 
@@ -135,6 +138,25 @@ def test_wireframe_becomes_img2img_init_without_controlnet() -> None:
     assert derived["conditioning"]["mode"] == "img2img"
 
 
+def test_wireframe_is_not_used_without_controlnet_by_default() -> None:
+    wire = _png(Image.new("RGB", (8, 8), "white"))
+
+    request, derived = build_request(
+        "OBJECT_RENDER",
+        _payload(wireframe_artifact_id="art_wire"),
+        backend=_Backend(supports_controlnet=False),
+        settings=RenderSettings(),
+        load_artifact=lambda _id: wire,
+    )
+
+    assert request.init_image is None and request.control_image is None
+    assert derived["conditioning"] == {
+        "mode": "none",
+        "reason": "no ControlNet configured",
+        "wireframe_artifact_id": "art_wire",
+    }
+
+
 def test_wireframe_becomes_control_hint_with_controlnet() -> None:
     wire = _png(Image.new("RGB", (8, 8), "white"))
 
@@ -209,6 +231,10 @@ class FakeComfyUI:
         self.prompt_status = prompt_status
         self.prompt_body = prompt_body
         self.output = _png(_subject_on_white((128, 64)))
+        # Foreground mask for the RemoveBackground branch: a centred block.
+        mask = Image.new("RGB", (128, 64), "black")
+        ImageDraw.Draw(mask).rectangle((40, 16, 87, 47), fill="white")
+        self.mask_output = _png(mask)
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -246,25 +272,29 @@ class FakeComfyUI:
                     fake.polls += 1
                     if fake.polls <= fake.pending_polls:
                         return self._send(200, {})
+                    if fake.history:
+                        return self._send(200, fake.history)
+                    outputs = {
+                        "out": {"images": [{"filename": "x.png", "subfolder": "", "type": "temp"}]}
+                    }
+                    if "out_mask" in fake.prompts[-1]["prompt"]:
+                        outputs["out_mask"] = {
+                            "images": [{"filename": "m.png", "subfolder": "", "type": "temp"}]
+                        }
                     return self._send(
                         200,
-                        fake.history
-                        or {
+                        {
                             "p1": {
                                 "status": {"status_str": "success", "completed": True},
-                                "outputs": {
-                                    "out": {
-                                        "images": [
-                                            {"filename": "x.png", "subfolder": "", "type": "temp"}
-                                        ]
-                                    }
-                                },
+                                "outputs": outputs,
                             }
                         },
                     )
                 if url.path == "/view":
-                    assert parse_qs(url.query)["type"] == ["temp"]
-                    return self._send(200, fake.output, "image/png")
+                    query = parse_qs(url.query)
+                    assert query["type"] == ["temp"]
+                    data = fake.mask_output if query["filename"] == ["m.png"] else fake.output
+                    return self._send(200, data, "image/png")
                 return self._send(404, {})
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -462,6 +492,7 @@ def test_a1111_img2img_payload(monkeypatch) -> None:
 def clean_env(monkeypatch):
     for name in (
         "AIIC_IMAGE_BACKEND",
+        "AIIC_WIREFRAME_IMG2IMG",
         "AIIC_IMAGE_BACKEND_SKETCH",
         "AIIC_IMAGE_BACKEND_OBJECT_RENDER",
         "SKETCH_ADAPTER_MODE",
@@ -535,6 +566,7 @@ def test_worker_renders_object_through_comfyui_with_selected_wireframe(
     server = comfy(pending_polls=1)
     clean_env.setenv("COMFYUI_BASE_URL", server.url)
     clean_env.setenv("COMFYUI_CHECKPOINT", "model.safetensors")
+    clean_env.setenv("AIIC_WIREFRAME_IMG2IMG", "true")
     engine = create_test_engine()
     session_local = sessionmaker(bind=engine)
     store = LocalArtifactStore(tmp_path)
@@ -589,3 +621,57 @@ def test_worker_renders_object_through_comfyui_with_selected_wireframe(
         assert render.metadata_json["adapter"] == "comfyui_object_render_v2"
     assert len(server.uploads) == 1  # the selected wireframe was sent as the init image
     dispose_test_engine(engine)
+
+
+def test_comfyui_background_removal_model_provides_the_cutout(comfy) -> None:
+    server = comfy(pending_polls=0)
+
+    result = ObjectRenderer(
+        _comfy_backend(server, bg_removal_model="birefnet.safetensors"), SETTINGS
+    ).render(scene_id="s", job_id="j", input_payload=_payload())
+
+    nodes = _nodes(server.prompts[0]["prompt"])
+    assert nodes["LoadBackgroundRemovalModel"]["bg_removal_name"] == "birefnet.safetensors"
+    assert "RemoveBackground" in nodes and "MaskToImage" in nodes
+    assert result.metadata["cutout"] == "birefnet.safetensors"
+    with Image.open(io.BytesIO(result.png_bytes)) as rendered:
+        assert rendered.getpixel((60, 30))[3] == 255  # inside the model's mask
+        assert rendered.getpixel((10, 30))[3] == 0  # outside it
+    with Image.open(io.BytesIO(result.mask_png_bytes)) as mask:
+        assert mask.getpixel((60, 30)) == 255
+
+
+def test_sketches_never_request_background_removal(comfy) -> None:
+    server = comfy(pending_polls=0)
+
+    SketchRenderer(
+        _comfy_backend(server, bg_removal_model="birefnet.safetensors"), SETTINGS
+    ).render(scene_id="s", job_id="j", input_payload=_payload())
+
+    assert "RemoveBackground" not in _nodes(server.prompts[0]["prompt"])
+
+
+def test_heuristic_cutout_is_used_and_recorded_without_a_model(comfy) -> None:
+    server = comfy(pending_polls=0)
+
+    result = ObjectRenderer(_comfy_backend(server), SETTINGS).render(
+        scene_id="s", job_id="j", input_payload=_payload()
+    )
+
+    assert "RemoveBackground" not in _nodes(server.prompts[0]["prompt"])
+    assert result.metadata["cutout"] == "heuristic"
+
+
+def test_heuristic_cutout_handles_grey_vignetted_backdrops() -> None:
+    # Studio backdrop from ~130 (corners) to ~235 (centre), like SDXL produces for
+    # "plain white background", with a saturated subject in the middle.
+    size = 96
+    backdrop = Image.radial_gradient("L").resize((size, size)).point(lambda v: 235 - v // 2)
+    image = Image.merge("RGB", (backdrop, backdrop, backdrop))
+    ImageDraw.Draw(image).ellipse((32, 32, 63, 63), fill=(200, 30, 30))
+
+    alpha = cutout_alpha(image)
+
+    assert alpha.getpixel((3, 3)) == 0  # dark grey corner: background
+    assert alpha.getpixel((20, 48)) == 0  # light grey near the subject: background
+    assert alpha.getpixel((48, 48)) == 255  # subject

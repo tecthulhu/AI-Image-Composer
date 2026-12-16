@@ -29,6 +29,8 @@ class GenerationRequest:
     sampler: str | None = None
     init_image: ConditioningImage | None = None
     control_image: ConditioningImage | None = None
+    # Ask the backend for a foreground mask too (object cutouts), if it can make one.
+    want_mask: bool = False
 
 
 @dataclass(frozen=True)
@@ -50,6 +52,8 @@ class AdapterResult:
 class GeneratedImage:
     image: Image.Image
     seed: int
+    # Foreground mask ("L": 255 = subject), when requested and supported.
+    mask: Image.Image | None = None
     # Backend facts worth recording with the artifact (model, sampler, mode, ...).
     details: dict[str, object] = field(default_factory=dict)
 
