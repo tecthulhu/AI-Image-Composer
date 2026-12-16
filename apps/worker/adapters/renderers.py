@@ -46,7 +46,9 @@ class RenderSettings:
     # img2img denoise when the fallback is enabled.
     wireframe_denoise: float = 0.9
     # ControlNet strength when a wireframe is used as a control hint.
-    wireframe_control_strength: float = 0.85
+    # Tested with SDXL + xinsir scribble ControlNet: structure (pose, layout, parts)
+    # holds from 0.45 up; higher values wash out colour and shading toward line art.
+    wireframe_control_strength: float = 0.6
 
     @classmethod
     def from_env(cls) -> RenderSettings:
@@ -61,7 +63,7 @@ class RenderSettings:
             in {"1", "true", "yes"},
             base_resolution=int(num("AIIC_GEN_BASE_RESOLUTION", 1024, 256, 2048)),
             wireframe_denoise=num("AIIC_WIREFRAME_DENOISE", 0.9, 0.05, 1.0),
-            wireframe_control_strength=num("AIIC_WIREFRAME_CONTROL_STRENGTH", 0.85, 0.0, 2.0),
+            wireframe_control_strength=num("AIIC_WIREFRAME_CONTROL_STRENGTH", 0.6, 0.0, 2.0),
         )
 
 
