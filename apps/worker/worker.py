@@ -769,6 +769,18 @@ def _persist_artifact(
     return artifact.id
 
 
+def _load_artifact_bytes(artifact_id: str) -> bytes | None:
+    """Artifact payload for renderers (e.g. a selected wireframe), checksum-verified."""
+    try:
+        stored = get_artifact_store().get(artifact_id)
+    except Exception as exc:
+        worker_logger.warning(
+            "worker_artifact_load_failed artifact_id=%s error=%s", artifact_id, exc
+        )
+        return None
+    return None if stored is None else stored.file_path.read_bytes()
+
+
 def _render_model_adapter_job(
     job: db_models.Job,
 ) -> tuple[bytes, int, int, str, dict[str, object], bytes | None, str | None]:
@@ -777,8 +789,10 @@ def _render_model_adapter_job(
         scene_id=job.scene_id,
         job_id=job.id,
         input_payload=job.input_json or {},
+        load_artifact=_load_artifact_bytes,
     )
     metadata = {
+        **result.metadata,
         "adapter": result.adapter_name,
         "job_id": job.id,
     }

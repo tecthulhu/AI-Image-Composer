@@ -68,8 +68,15 @@ services:
       ARTIFACTS_ROOT: /app/.artifacts
       AIIC_LOG_LEVEL: ${AIIC_LOG_LEVEL:-INFO}
       AIIC_ARTIFACT_IMMUTABLE_MODE: ${AIIC_ARTIFACT_IMMUTABLE_MODE:-false}
-      # Real-model adapters stay off unless A1111_BASE_URL is set.
-      # For an SD WebUI on the host, use http://host.docker.internal:7860
+      # Image backends (docs/MODEL_ADAPTER_SETUP.MD). With nothing set, the fake
+      # placeholder adapters are used. For a server on the host use
+      # http://host.docker.internal:<port>.
+      AIIC_IMAGE_BACKEND: ${AIIC_IMAGE_BACKEND:-auto}
+      AIIC_GEN_BASE_RESOLUTION: ${AIIC_GEN_BASE_RESOLUTION:-1024}
+      COMFYUI_BASE_URL: ${COMFYUI_BASE_URL:-}
+      COMFYUI_CHECKPOINT: ${COMFYUI_CHECKPOINT:-}
+      COMFYUI_CONTROLNET: ${COMFYUI_CONTROLNET:-}
+      COMFYUI_BG_REMOVAL_MODEL: ${COMFYUI_BG_REMOVAL_MODEL:-}
       A1111_BASE_URL: ${A1111_BASE_URL:-}
       SKETCH_ADAPTER_MODE: ${SKETCH_ADAPTER_MODE:-auto}
       OBJECT_RENDER_ADAPTER_MODE: ${OBJECT_RENDER_ADAPTER_MODE:-auto}
