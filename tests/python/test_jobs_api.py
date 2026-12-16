@@ -124,8 +124,11 @@ def test_create_job_includes_compiled_prompt_metadata(db_client: TestClient) -> 
     assert "traveler" in metadata["compiled_prompt"].lower()
     assert "left_of" in " ".join(metadata["relation_hints"]).lower()
     assert "blurry" in metadata["compiled_negative_prompt"].lower()
-    assert "palette vibrant_pop" in metadata["compiled_prompt"].lower()
-    assert "lighting golden_hour" in metadata["compiled_prompt"].lower()
+    prompt = metadata["compiled_prompt"].lower()
+    # Style knobs become plain words; the isolated render excludes scene and relations.
+    assert "vibrant saturated colors" in prompt and "golden hour light" in prompt
+    assert "market" not in prompt and "cart" not in prompt
+    assert "cart" in metadata["compiled_negative_prompt"].lower()
 
 
 def test_create_scene_level_sketch_job_uses_overarching_prompt(db_client: TestClient) -> None:
@@ -160,7 +163,7 @@ def test_create_scene_level_sketch_job_uses_overarching_prompt(db_client: TestCl
     metadata = job["input"]["metadata"]
     assert "compiled_prompt" in metadata
     assert "birthday party" in metadata["compiled_prompt"].lower()
-    assert "blocking pass" in metadata["compiled_prompt"].lower()
+    assert "full scene composition" in metadata["compiled_prompt"].lower()
 
 
 def _queue(client: TestClient, scene_id: str, **extra) -> dict:
