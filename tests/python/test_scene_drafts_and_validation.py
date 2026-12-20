@@ -7,8 +7,9 @@ from datetime import datetime
 
 import pytest
 from _testdb import TEST_DATABASE_URL_ENV, create_test_engine, dispose_test_engine
-from apps.api import main
 from apps.api.db import models as db_models
+from apps.api.serializers import iso
+from apps.api.services.scene_specs import store_scene_version
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import sessionmaker
 
@@ -137,7 +138,7 @@ def test_concurrent_version_saves_get_unique_numbers() -> None:
         start.wait()
         try:
             with factory() as db:
-                main._store_scene_version(db, "scene_v", {"scene": {"id": "scene_v"}})
+                store_scene_version(db, "scene_v", {"scene": {"id": "scene_v"}})
                 time.sleep(0.01)  # widen the race window
                 db.commit()
         except Exception as exc:  # noqa: BLE001
@@ -267,7 +268,7 @@ def test_naive_timestamps_are_treated_as_utc_regardless_of_local_tz(monkeypatch)
     time.tzset()
     try:
         # SQLite hands back naive datetimes for values written in UTC.
-        assert main._iso(datetime(2026, 1, 1, 12, 0)) == "2026-01-01T12:00:00+00:00"
+        assert iso(datetime(2026, 1, 1, 12, 0)) == "2026-01-01T12:00:00+00:00"
     finally:
         monkeypatch.delenv("TZ")
         time.tzset()

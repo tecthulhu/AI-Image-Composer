@@ -1,6 +1,8 @@
 from pathlib import Path
 
 from apps.api import main
+from apps.api.dependencies import get_artifact_store
+from apps.api.routers import artifacts as artifacts_router
 from apps.api.services.artifact_store import LocalArtifactStore
 from fastapi.testclient import TestClient
 
@@ -9,7 +11,9 @@ def _client_with_temp_store(
     tmp_path: Path, monkeypatch, db_client: TestClient, *, immutable_mode: bool = False
 ) -> tuple[TestClient, str]:
     """Patch in a temp artifact store; return the client and a real scene id."""
-    monkeypatch.setattr(main, "artifact_store", LocalArtifactStore(tmp_path, immutable_mode))
+    store = LocalArtifactStore(tmp_path, immutable_mode)
+    # Cleared by the db_client fixture on teardown.
+    main.app.dependency_overrides[get_artifact_store] = lambda: store
     project_id = db_client.post("/projects", json={"name": "Artifacts"}).json()["id"]
     scene_id = db_client.post(
         "/scenes", json={"project_id": project_id, "title": "Artifact Scene"}
@@ -119,7 +123,7 @@ def test_upload_rejects_unknown_scene_and_artifact_type(
 
 def test_upload_rejects_oversized_file(tmp_path: Path, monkeypatch, db_client: TestClient) -> None:
     client, scene_id = _client_with_temp_store(tmp_path, monkeypatch, db_client)
-    monkeypatch.setattr(main, "MAX_UPLOAD_BYTES", 10)
+    monkeypatch.setattr(artifacts_router, "MAX_UPLOAD_BYTES", 10)
 
     response = client.post(
         "/artifacts/upload",

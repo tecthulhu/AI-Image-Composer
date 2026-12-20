@@ -9,9 +9,10 @@ import pytest
 from _testdb import TEST_DATABASE_URL_ENV, create_test_engine, dispose_test_engine
 from apps.api.db import models as db_models
 from apps.api.services.artifact_store import LocalArtifactStore
-from apps.worker import job_queue, worker
+from apps.worker import imaging, job_queue, worker
 from apps.worker.job_queue import QueueSettings, RetryableJobError
 from apps.worker.model_adapters import AdapterResult
+from PIL import Image
 from sqlalchemy.orm import sessionmaker
 
 SETTINGS = QueueSettings(
@@ -329,7 +330,7 @@ def test_lost_lease_discards_result_and_artifact_files(
                     job = session.get(db_models.Job, "job_a")
                     job.worker_id = "other-worker"
                     session.commit()
-                png = worker._image_to_png_bytes(worker.Image.new("RGBA", (4, 4)))
+                png = imaging.image_to_png_bytes(Image.new("RGBA", (4, 4)))
                 return AdapterResult(
                     png_bytes=png, width=4, height=4, subtype="WIRE", adapter_name="test"
                 )

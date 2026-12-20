@@ -1,4 +1,5 @@
 import apps.api.main as main
+from apps.api import middleware
 from apps.api.services.rate_limiter import RateLimiter
 from fastapi.testclient import TestClient
 
@@ -10,7 +11,7 @@ def test_rate_limiting_blocks_after_max_requests(monkeypatch) -> None:
         max_requests=2,
         exempt_paths={"/health"},
     )
-    monkeypatch.setattr(main, "rate_limiter", limiter)
+    monkeypatch.setattr(middleware, "rate_limiter", limiter)
 
     with TestClient(main.app) as client:
         first = client.get("/openapi.json")
@@ -34,7 +35,7 @@ def test_rate_limiter_reset_clears_bucket(monkeypatch) -> None:
         max_requests=1,
         exempt_paths={"/health"},
     )
-    monkeypatch.setattr(main, "rate_limiter", limiter)
+    monkeypatch.setattr(middleware, "rate_limiter", limiter)
 
     with TestClient(main.app) as client:
         first = client.get("/openapi.json")
@@ -54,7 +55,7 @@ def test_rate_limiter_exempts_health_path(monkeypatch) -> None:
         max_requests=1,
         exempt_paths={"/health"},
     )
-    monkeypatch.setattr(main, "rate_limiter", limiter)
+    monkeypatch.setattr(middleware, "rate_limiter", limiter)
 
     with TestClient(main.app) as client:
         first = client.get("/health")
@@ -73,7 +74,7 @@ def test_rate_limiter_preserves_incoming_request_id(monkeypatch) -> None:
         max_requests=1,
         exempt_paths={"/health"},
     )
-    monkeypatch.setattr(main, "rate_limiter", limiter)
+    monkeypatch.setattr(middleware, "rate_limiter", limiter)
 
     with TestClient(main.app) as client:
         response = client.get("/openapi.json", headers={"x-request-id": "req-custom-id"})
