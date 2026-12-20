@@ -2,7 +2,7 @@ from collections.abc import Generator
 
 import apps.api.main as api_main
 from _testdb import create_test_engine, dispose_test_engine
-from apps.api.dependencies import get_db_session
+from apps.api.dependencies import get_artifact_store, get_db_session
 from apps.api.services.artifact_store import LocalArtifactStore
 from apps.worker import worker
 from fastapi.testclient import TestClient
@@ -14,8 +14,7 @@ def test_scene_to_render_happy_path(tmp_path, monkeypatch) -> None:
     session_local = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
     artifact_store = LocalArtifactStore(tmp_path / "artifacts")
-    previous_artifact_store = api_main.artifact_store
-    api_main.artifact_store = artifact_store
+    api_main.app.dependency_overrides[get_artifact_store] = lambda: artifact_store
 
     def override_get_db() -> Generator[Session, None, None]:
         db = session_local()
@@ -159,5 +158,5 @@ def test_scene_to_render_happy_path(tmp_path, monkeypatch) -> None:
             assert len(reloaded_spec.json()["relations"]) == 1
     finally:
         api_main.app.dependency_overrides.pop(get_db_session, None)
-        api_main.artifact_store = previous_artifact_store
+        api_main.app.dependency_overrides.pop(get_artifact_store, None)
         dispose_test_engine(engine)
