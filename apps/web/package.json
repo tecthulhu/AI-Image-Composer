@@ -12,12 +12,12 @@
     "@ai-image-composer/shared": "workspace:*",
     "react": "^19.2.4",
     "react-dom": "^19.2.4",
-    "react-router-dom": "^7.13.1"
+    "react-router-dom": "^7.18.8"
   },
   "devDependencies": {
-    "@types/react": "^19.2.14",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.2.3",
-    "@vitejs/plugin-react": "^6.3.1",
-    "vite": "^8.4.2"
+    "@vitejs/plugin-react": "^6.4.0",
+    "vite": "^8.4.6"
   }
 }
