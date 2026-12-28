@@ -5,7 +5,7 @@ from io import BytesIO
 from apps.api.db import models as db_models
 from apps.api.services.artifact_store import LocalArtifactStore
 from apps.worker.fake_adapters import render_placeholder_png
-from apps.worker.imaging import place_object
+from apps.worker.imaging import open_image, place_object
 from apps.worker.jobdata import (
     append_job_log,
     extract_scene_spec,
@@ -83,7 +83,7 @@ def render_final_composite(
             continue
 
         try:
-            with Image.open(stored_artifact.file_path) as source_image:
+            with open_image(stored_artifact.file_path) as source_image:
                 rgba_image = source_image.convert("RGBA")
         except Exception as exc:
             append_job_log(job, f"Failed to decode artifact {artifact_id}: {exc}")

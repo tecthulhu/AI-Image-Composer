@@ -118,3 +118,29 @@ def test_refine_preserves_transparency() -> None:
     # Premultiplied blur: the edge must not darken toward the transparent background.
     edge_r = refined.getpixel((20, 32))[0]
     assert edge_r > 150
+
+
+def _encoded(fmt: str, mode: str = "RGB") -> bytes:
+    import io
+
+    out = io.BytesIO()
+    Image.new(mode, (4, 4)).save(out, format=fmt)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("fmt", ["PNG", "JPEG", "WEBP"])
+def test_open_image_accepts_expected_formats(fmt: str) -> None:
+    import io
+
+    with imaging.open_image(io.BytesIO(_encoded(fmt))) as image:
+        assert image.size == (4, 4)
+
+
+@pytest.mark.parametrize("fmt", ["TIFF", "BMP", "GIF"])
+def test_open_image_refuses_other_formats(fmt: str) -> None:
+    import io
+
+    from PIL import UnidentifiedImageError
+
+    with pytest.raises(UnidentifiedImageError):
+        imaging.open_image(io.BytesIO(_encoded(fmt, "I" if fmt == "TIFF" else "RGB")))

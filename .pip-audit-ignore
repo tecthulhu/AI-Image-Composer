@@ -1,0 +1,9 @@
+# Vulnerabilities pip-audit should not fail on, one per line:
+#   <ID> <expires YYYY-MM-DD> <reason>
+# scripts/scan.sh fails once an entry expires, so every exception gets re-reviewed.
+# Remove an entry as soon as a fixed version is available and locked.
+
+# Pillow ImageMath INT32_MIN / -1 divide/modulo crash (alias GHSA-rr9w-vmjp-9cg9).
+# No fixed release yet (latest is 13.0.0). Not reachable here: the codebase never
+# uses ImageMath, and the worker only decodes PNG/JPEG/WEBP (no TIFF).
+CVE-2026-137940 2027-01-31 Pillow ImageMath not used; worker restricts decode formats

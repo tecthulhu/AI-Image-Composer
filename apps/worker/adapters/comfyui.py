@@ -22,6 +22,7 @@ from urllib.parse import urlencode
 
 from apps.worker.adapters.base import GeneratedImage, GenerationRequest
 from apps.worker.adapters.http import http_json, http_request, validate_base_url
+from apps.worker.imaging import open_image
 from apps.worker.job_queue import RetryableJobError
 from PIL import Image
 
@@ -326,7 +327,7 @@ class ComfyUIBackend:
             service=SERVICE,
         )
         try:
-            with Image.open(BytesIO(data)) as output:
+            with open_image(BytesIO(data)) as output:
                 return output.convert("RGB")
         except Exception as exc:
             raise RuntimeError(f"{SERVICE} returned an unreadable image: {exc}") from exc
