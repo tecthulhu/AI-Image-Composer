@@ -8,6 +8,7 @@ from io import BytesIO
 
 from apps.worker.adapters.base import GeneratedImage, GenerationRequest
 from apps.worker.adapters.http import http_json, validate_base_url
+from apps.worker.imaging import open_image
 from PIL import Image
 
 SERVICE = "SD WebUI"
@@ -34,7 +35,7 @@ class SdWebUiClient:
             raise RuntimeError(f"{SERVICE} output image payload invalid")
         try:
             image_bytes = base64.b64decode(encoded.split(",", 1)[-1])
-            with Image.open(BytesIO(image_bytes)) as output:
+            with open_image(BytesIO(image_bytes)) as output:
                 return output.convert("RGB")
         except Exception as exc:
             raise RuntimeError(f"{SERVICE} returned an unreadable image: {exc}") from exc

@@ -8,6 +8,7 @@ from apps.worker.imaging import (
     composite_at,
     image_to_png_bytes,
     infer_zone_object_ids,
+    open_image,
     place_object,
     zone_bounds,
 )
@@ -108,7 +109,7 @@ def render_zone_composite(
                 continue
 
             try:
-                with Image.open(stored_artifact.file_path) as source_image:
+                with open_image(stored_artifact.file_path) as source_image:
                     rgba_image = source_image.convert("RGBA")
             except Exception as exc:
                 append_job_log(

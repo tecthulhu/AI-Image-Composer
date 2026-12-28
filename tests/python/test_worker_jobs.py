@@ -447,3 +447,89 @@ def test_process_one_job_refine_generates_refined_artifact(monkeypatch, tmp_path
         assert refined_artifact.metadata_json["harmonization_strength"] == 0.8
 
     dispose_test_engine(engine)
+
+
+def test_final_composite_skips_artifacts_in_unexpected_formats(monkeypatch, tmp_path: Path) -> None:
+    """A render artifact that isn't PNG/JPEG/WEBP (e.g. an uploaded TIFF) is never decoded."""
+    from io import BytesIO
+
+    engine, session_local = _db_session_factory()
+    artifact_store = LocalArtifactStore(tmp_path)
+    tiff = BytesIO()
+    Image.new("I", (8, 8)).save(tiff, format="TIFF")
+
+    with session_local() as session:
+        scene_id = _seed_scene(session)
+        source = artifact_store.create(
+            data=tiff.getvalue(),
+            filename="render.tiff",
+            content_type="image/tiff",
+            scene_id=scene_id,
+            artifact_type="IMAGE",
+            subtype="RENDER",
+        )
+        session.add(
+            db_models.Artifact(
+                id=source.id,
+                scene_id=scene_id,
+                type="IMAGE",
+                subtype="RENDER",
+                uri=source.uri,
+                width=8,
+                height=8,
+                format="tiff",
+                metadata_json={},
+            )
+        )
+        session.add(
+            db_models.Job(
+                id="job_tiff_render",
+                scene_id=scene_id,
+                job_type="OBJECT_RENDER",
+                status="SUCCEEDED",
+                priority=0,
+                input_json={"target_object_id": "obj_hero"},
+                output_artifact_ids=[source.id],
+                logs_json=[],
+            )
+        )
+        session.add(
+            db_models.Job(
+                id="job_composite",
+                scene_id=scene_id,
+                job_type="FINAL_COMPOSITE",
+                status="QUEUED",
+                priority=0,
+                input_json={
+                    "scene_spec": {
+                        "scene": {"id": scene_id, "title": "T", "overarching_prompt": ""},
+                        "layers": [{"id": "layer_obj", "type": "OBJECT", "name": "O", "order": 1}],
+                        "objects": [
+                            {
+                                "id": "obj_hero",
+                                "layer_id": "layer_obj",
+                                "name": "Hero",
+                                "kind": "character",
+                                "prompt": "hero",
+                            }
+                        ],
+                    }
+                },
+                output_artifact_ids=[],
+                logs_json=[],
+            )
+        )
+        session.commit()
+
+    monkeypatch.setattr(worker, "get_session_local", lambda: session_local)
+    monkeypatch.setattr(worker, "get_artifact_store", lambda: artifact_store)
+
+    assert worker.process_one_job() is True
+
+    with session_local() as session:
+        job = session.get(db_models.Job, "job_composite")
+        assert job.status == "SUCCEEDED"
+        assert any("Failed to decode artifact" in line for line in job.logs_json)
+        assert any("Composited 0 object artifact(s)" in line for line in job.logs_json)
+
+    dispose_test_engine(engine)

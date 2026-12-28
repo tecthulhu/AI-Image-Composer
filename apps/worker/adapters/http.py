@@ -43,7 +43,8 @@ def http_request(
 ) -> bytes:
     req = request.Request(url=url, method=method, data=body, headers=headers or {})
     try:
-        with request.urlopen(req, timeout=timeout) as response:  # nosec B310 (validated URL)
+        # The base URL is validated (http/https only) by validate_base_url.
+        with request.urlopen(req, timeout=timeout) as response:  # nosec B310
             return _read_bounded(response, max_bytes)
     except error.HTTPError as exc:
         detail = exc.read(MAX_ERROR_DETAIL_BYTES).decode("utf-8", errors="replace")

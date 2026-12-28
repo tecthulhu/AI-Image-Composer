@@ -6,7 +6,7 @@ from apps.api.db import models as db_models
 from apps.api.services.artifact_store import LocalArtifactStore
 from apps.worker.fake_adapters import render_placeholder_png
 from apps.worker.handlers.composite import render_final_composite
-from apps.worker.imaging import image_to_png_bytes, refine_image
+from apps.worker.imaging import image_to_png_bytes, open_image, refine_image
 from apps.worker.jobdata import extract_scene_spec, job_input, to_float
 from PIL import Image
 from sqlalchemy import desc, select
@@ -99,20 +99,20 @@ def render_refinement_pass(
     if source_artifact_id:
         stored_artifact = store.get(source_artifact_id)
         if stored_artifact is not None:
-            with Image.open(stored_artifact.file_path) as source:
+            with open_image(stored_artifact.file_path) as source:
                 source_image = source.convert("RGBA")
 
     if source_image is None:
         if scene_spec is not None:
             fallback_png, width, height, _ = render_final_composite(db, job, store)
-            with Image.open(BytesIO(fallback_png)) as fallback:
+            with open_image(BytesIO(fallback_png)) as fallback:
                 source_image = fallback.convert("RGBA")
             source_artifact_id = "generated_fallback_composite"
         else:
             fallback = render_placeholder_png(
                 job_type="FINAL_COMPOSITE", scene_id=job.scene_id, job_id=job.id
             )
-            with Image.open(BytesIO(fallback.png_bytes)) as fallback_image:
+            with open_image(BytesIO(fallback.png_bytes)) as fallback_image:
                 source_image = fallback_image.convert("RGBA")
             source_artifact_id = "generated_fallback_placeholder"
 

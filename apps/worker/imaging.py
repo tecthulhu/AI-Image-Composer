@@ -7,6 +7,17 @@ from apps.api.models.scenespec import MAX_OBJECT_SIDE
 from apps.worker.jobdata import to_float, to_int
 from PIL import Image, ImageFilter
 
+# Formats the worker ever needs to decode: its own PNG artifacts and backend outputs.
+# Restricting Pillow's format sniffing keeps less-used decoders (TIFF, etc.), a common
+# source of Pillow advisories, off the path for uploaded or remote images.
+DECODE_FORMATS = ("PNG", "JPEG", "WEBP")
+
+
+def open_image(source):
+    """Image.open limited to DECODE_FORMATS (raises for anything else)."""
+    return Image.open(source, formats=list(DECODE_FORMATS))
+
+
 PALETTE_TINTS: dict[str, tuple[int, int, int]] = {
     "balanced_warm": (226, 189, 152),
     "vibrant_pop": (230, 176, 214),
